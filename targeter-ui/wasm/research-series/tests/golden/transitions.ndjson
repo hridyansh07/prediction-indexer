@@ -1,0 +1,29 @@
+{ "type":"top", "t_ns":"1800000000123456789", "scope":0, "book":0, "validity":"usable", "cut":2, "bid": ["4000", "10"], "ask":["4200", "10"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000000123456789", "scope":0, "book":1, "validity":"usable", "cut":2, "bid": null, "ask":["5000", "1"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000000123456789", "scope":0, "book":2, "validity":"not_initialized", "cut":2, "bid": null, "ask":null, "cause":"quote" }
+{ "type":"top", "t_ns":"1800000000123456789", "scope":0, "book":3, "validity":"usable", "cut":2, "bid": ["100"], "ask":["200"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000000123456789", "scope":0, "book":4, "validity":"unusable:connection_opened", "cut":2, "bid": null, "ask":null, "cause":"quote" }
+{"qty":"250","price":"4100","aggressor":"buy","type":"trade","book":0,"scope":0,"t_ns":"1800000010623456789","cut":3,"disposition":"fill"}
+{ "type":"top", "t_ns":"1800000020123456789", "scope":0, "book":0, "validity":"usable", "cut":2, "bid": ["4100", "5"], "ask":["4300", "5"], "cause":"quote", "note":"caf\u00e9 \"quoted\" \/ \t tab", "weight":1.5e-5, "ratio": 2.0, "big": 12345678901234567890 }
+{ "type":"top", "t_ns":"1800000030373456789", "scope":0, "book":3, "validity":"unusable:connection_closed", "cut":2, "bid": null, "ask":null, "cause":"quote" }
+{ "type":"top", "t_ns":"1800000050123456788", "scope":0, "book":1, "validity":"usable", "cut":2, "bid": ["5100"], "ask":["5200"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000050123456789", "scope":0, "book":2, "validity":"usable", "cut":2, "bid": ["3000"], "ask":["3100"], "cause":"quote" }
+{"qty":"3","price":"5100","aggressor":"buy","type":"trade","book":1,"scope":0,"t_ns":"1800000060123456788","cut":3,"disposition":"fill"}
+{"qty":"11","price":"4100","aggressor":"buy","type":"trade","book":0,"scope":0,"t_ns":"1800000120123456789","cut":3,"disposition":"fill"}
+{"cut":2,"t_ns":"1800000180123456789","type":"top","book":4,"scope":1,"validity":"unusable:subscription_changed","bid":null,"ask":null,"cause":"quote"}
+{ "type":"top", "t_ns":"1800000200123456789", "scope":1, "book":0, "validity":"usable", "cut":2, "bid": ["4400", "7"], "ask":["4500", "7"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000205123456789", "scope":1, "book":3, "validity":"usable", "cut":2, "bid": ["90"], "ask":null, "cause":"quote" }
+{ "type":"top", "t_ns":"1800000210123456789", "scope":1, "book":1, "validity":"usable", "cut":2, "bid": ["5300"], "ask":["5400"], "cause":"quote" }
+{"cut":2,"t_ns":"1800000240123456789","type":"top","book":0,"scope":1,"validity":"usable","bid":["4450"],"ask":["4550"],"cause":"quote"}
+{"qty":"10","price":"4100","aggressor":"buy","type":"trade","book":0,"scope":1,"t_ns":"1800000250623456789","cut":3,"disposition":"fill"}
+{"qty":"5","price":"4100","aggressor":"buy","type":"trade","book":0,"scope":1,"t_ns":"1800000250623456789","cut":3,"disposition":"fill"}
+{"qty":"1","price":"95","aggressor":"buy","type":"trade","book":3,"scope":1,"t_ns":"1800000250623456789","cut":3,"disposition":"fill"}
+{ "type":"top", "t_ns":"1800000260123456789", "scope":1, "book":2, "validity":"usable", "cut":2, "bid": ["3000"], "ask":["3100"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000260123456789", "scope":1, "book":2, "validity":"usable", "cut":2, "bid": ["3050"], "ask":["3150"], "cause":"quote" }
+{ "type":"top", "t_ns":"1800000270123456789", "scope":1, "book":2, "validity":"unusable:connection_closed", "cut":2, "bid": null, "ask":null, "cause":"quote" }
+{ "type":"top", "t_ns":"1800000285123456789", "scope":1, "book":0, "validity":"usable", "cut":2, "bid": ["4460"], "ask":["4560"], "cause":"quote","venue_kind":"ws","venue_ns":"1","venue_res":"ns" }
+{ "type":"top", "t_ns":"1800000291123456789", "scope":2, "book":3, "validity":"usable", "cut":2, "bid": ["120"], "ask":["220"], "cause":"quote" }
+{"cut":2,"t_ns":"1800000300123456788","type":"top","book":2,"scope":2,"validity":"usable","bid":["3200"],"ask":["3300"],"cause":"quote"}
+{"cut":2,"t_ns":"1800000300123456789","type":"top","book":3,"scope":2,"validity":"usable","bid":["130"],"ask":["230"],"cause":"quote"}
+{"qty":"4","price":"130","aggressor":"buy","type":"trade","book":3,"scope":2,"t_ns":"1800000305123456789","cut":3,"disposition":"fill"}
+{ "type":"top", "t_ns":"1800000310623456788", "scope":2, "book":0, "validity":"usable", "cut":2, "bid": ["4470"], "ask":["4570"], "cause":"quote" }
