@@ -152,8 +152,9 @@ state: a run2-sized corpus (1,212 contexts, ~1.6 MB each) held at once needed
 releases them once that event's pack and row are written.
 
 Modules: `inputs` (discovery, attempts, lens states, context binding), `series`
-(`profile_tables`, which the build uses, and the overview/tile writer that the
-WASM series module replaces and a later step removes), `overlays` (the SDK
+(`profile_tables` only: the profile's books and scopes; the price series is built in
+the browser by `targeter-ui/wasm/research-series`, byte-exact against the retired
+Python writer on all 30 sample bundles), `overlays` (the SDK
 episode adapter), `game` (windowed game facts), `metadata` (titles, books, twins),
 `tables` (episode rows and the `events.json` index), `realism` (exact probe
 derivation, the probe attach and its retained-state budget), `build` (the

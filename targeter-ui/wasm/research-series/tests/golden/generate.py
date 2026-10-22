@@ -1,5 +1,9 @@
 """Generate the golden fixtures once, from the Python reference, `series.build_series`.
 
+NOTE: `series.build_series` (and `Grid`) was retired once the parity gate passed, so
+this script no longer runs on this branch. To regenerate on purpose, run it from
+revision 958ebc6, which still has the Python reference.
+
 Run from the repository root:
 
     PYTHONPATH=. .venv/bin/python targeter-ui/wasm/research-series/tests/golden/generate.py
