@@ -55,7 +55,7 @@ def _legs(descriptor):
             for leg in legs if type(leg) is dict and "instrument" in leg and "orientation" in leg]
 
 
-def episode_intervals(output, lens_name, lens, books):
+def episode_intervals(output, lens_name, lens, books, event_budget=None):
     """Return the overlay document for one ``sdk_episodes`` lens output directory."""
     files = Files(output)
     manifest = files.manifest
@@ -71,7 +71,8 @@ def episode_intervals(output, lens_name, lens, books):
         except (IndexError, TypeError) as error:
             raise ResearchError(f"{lens_name}: episode {row.get('episode_id')} has no entity") from error
         items.append(_interval(row, entity["descriptor"], lens, step, mapped))
-    probe_evidence = realism.attach_probes(output, items, step, lens["value_scale"], lens["value_unit"])
+    probe_evidence = realism.attach_probes(output, items, step, lens["value_scale"], lens["value_unit"],
+                                            event_budget=event_budget)
     return {"overlay_version": OVERLAY_VERSION, "lens": lens_name, "kind": "intervals", "label": lens["label"],
             "semantic_sha256": receipt.get("semantic_sha256"), "probes": probe_evidence, "items": items}
 

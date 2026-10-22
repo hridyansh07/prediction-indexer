@@ -257,3 +257,53 @@ def corpus_result(key_dir, bundle_id, *, corpus_key=None, status="SUCCESS", grou
         if leftover.exists():
             shutil.rmtree(leftover)
     return destination
+
+
+SCALE = 10 ** 36
+
+
+def probe(*, decision_value=3 * SCALE // 10, value=SCALE // 100, steps="1000", matched="500", confirm=500):
+    return {"episode_id": "e", "sizing": "t10", "confirm_ms": confirm, "arrival_ms": 250,
+            "sequencing": "simultaneous", "status": "partial",
+            "decision": {"time_ns": "1000000000", "steps": steps, "limits": [], "ages": [],
+                         "value": str(decision_value), "legs": []},
+            "legs": [], "matched_steps": matched, "value": str(value), "leg_loss_gross": str(SCALE // 200)}
+
+
+def add_execution_evidence(staging):
+    """Flags plus a complete 60-row probe grid per fill episode; the corpus receipt commits them afterwards."""
+    output = staging / "run" / ATTEMPT / "cross" / "output"
+    episodes = [json.loads(line) for line in (output / "episodes.ndjson").read_bytes().splitlines()]
+    rows = []
+    for episode in episodes:
+        if "fill" not in episode:
+            continue
+        episode["flags"] = {"pairing_class": "series_moneyline", "settlement_review": False, "stale_legs": [1]}
+        episode["fill"]["results"][0].update(steps="2000", value=str(6 * SCALE // 10))
+        episode["fill"]["results"].append({**episode["fill"]["results"][0], "name": "t10", "role": "records",
+                                             "mode": "target", "steps": "1000", "value": str(3 * SCALE // 10)})
+        for sizing in ("edge", "t10"):
+            for confirm in (0, 500, 1000):
+                for arrival in (100, 250, 500, 1000, 2000):
+                    for mode in ("simultaneous", "slow_first"):
+                        row = probe(steps="1000" if sizing == "t10" else "2000", matched="500", confirm=confirm,
+                                    decision_value=3 * SCALE // 10 if sizing == "t10" else 6 * SCALE // 10)
+                        row.update(episode_id=episode["episode_id"], sizing=sizing, arrival_ms=arrival, sequencing=mode)
+                        row["decision"]["time_ns"] = str(int(episode["start_ns"]) + confirm * 1_000_000)
+                        rows.append(row)
+    ndjson(output / "episodes.ndjson", episodes)
+    ndjson(output / "probes.ndjson", rows)
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    manifest["policy"]["fills"]["probes"] = {"sizings": ["edge", "t10"], "confirm_ms": [0, 500, 1000],
+        "arrival_ms": [100, 250, 500, 1000, 2000], "sequencing": ["simultaneous", "slow_first"]}
+    for name, count in (("episodes.ndjson", len(episodes)), ("probes.ndjson", len(rows))):
+        data = (output / name).read_bytes()
+        manifest["files"][name] = {"sha256": hashlib.sha256(data).hexdigest(), "byte_length": len(data),
+                                   "records": count}
+    write_json(output / "manifest.json", manifest)
+
+
+def many_fill_episodes(count):
+    """``count`` distinct fill episodes, all inside the first scope."""
+    return [episode(T0 + 100 * S + i * 1_000_000, T0 + 100 * S + i * 1_000_000 + 50_000_000, i % 2,
+                    value=10 ** 35, steps=100) for i in range(count)]

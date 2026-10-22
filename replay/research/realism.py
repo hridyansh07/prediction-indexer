@@ -8,27 +8,26 @@ decimal exists. Thresholds never use binary floating point or arrival values.
 from __future__ import annotations
 
 import math
-import statistics
-from collections import Counter, defaultdict
 from fractions import Fraction
 
-from replay.economic_sdk import bounds
 from replay.research.files import Files
 from replay.research.jsonio import dumps, require
 
 MAX_PROBE_ROWS = 1_000_000
 MAX_PROBE_BYTES = 128 * 1024 * 1024
 MAX_LINE = 1024 * 1024
-MAX_VOLATILITY_SERIES = 8192
-MAX_PROBE_STATE = 512 * 1024 * 1024
+MAX_PROBE_STATE = 6 * 1024 ** 3
 PROBE_STATUSES = ("filled", "partial", "empty", "unusable", "censored", "not_confirmed", "decision_untradeable")
 
 
 class ProbeBudget:
-    """Conservative admission for decoded rows, Arrow copies and sixteen group links.
+    """Conservative admission for the decoded probe rows an event retains.
 
     Reserve before retaining. A failed event is reported as a pack failure; it
     cannot silently turn a retained-state overflow into zero opportunities.
+    ``attach_probes`` charges each lens against its own budget and the same cost
+    against the event's, so the limit applies to a lens and to the sum of an
+    event's lenses. Nothing is carried from one event to the next.
     """
 
     def __init__(self):
@@ -39,9 +38,12 @@ class ProbeBudget:
         return 8192 + 16 * len(dumps(row))
 
     def reserve(self, rows):
-        cost = sum(self.cost(row) for row in rows)
+        return self.charge(sum(self.cost(row) for row in rows))
+
+    def charge(self, cost):
         require(self.used + cost <= MAX_PROBE_STATE, "research retained probe state budget")
         self.used += cost
+        return cost
 
 
 def exact_ratio(value):
@@ -58,10 +60,6 @@ def exact_ratio(value):
     digits = str(abs(value.numerator) * 10 ** scale // value.denominator).rjust(scale + 1, "0")
     whole, fraction = digits[:len(digits) - scale], digits[len(digits) - scale:].rstrip("0")
     return ("-" if value < 0 else "") + whole + ("." + fraction if fraction else "")
-
-
-def at_threshold(edge, cents):
-    return edge is not None and Fraction(edge) >= Fraction(cents, 100)
 
 
 def _integer(value, *, signed=False):
@@ -114,7 +112,7 @@ def probe_detail(row, step, scale, unit):
             "decision_edge_state": "ok" if edge is not None else "unavailable"}
 
 
-def attach_probes(output, items, step, scale, unit):
+def attach_probes(output, items, step, scale, unit, event_budget=None):
     """Bounded, identity-checked sidecar join; rows never silently lose their episode."""
     files = Files(output)
     manifest = files.manifest
@@ -146,7 +144,9 @@ def attach_probes(output, items, step, scale, unit):
         require(key not in seen, "duplicate research probe")
         seen.add(key)
         derived = probe_detail(row, step, scale, unit)
-        budget.reserve((derived,))
+        cost = budget.reserve((derived,))
+        if event_budget is not None:
+            event_budget.charge(cost)
         by_id[row["episode_id"]]["detail"]["probes"]["items"].append(derived)
     expected = {(s, c, a, mode) for s in probe_policy["sizings"] for c in probe_policy["confirm_ms"]
                 for a in probe_policy["arrival_ms"] for mode in probe_policy["sequencing"]}
@@ -158,165 +158,3 @@ def attach_probes(output, items, step, scale, unit):
         else:
             require(not rows, "probe on episode without fill")
     return {"state": "ok", "reason": None}
-
-
-def probe_rows(bundle_id, event_id, lens, items, books, game, pairs):
-    """Flat keys plus full SDK fields, exact analytics, and an exact native-side pair join."""
-    pair_index = {(p["scope"], tuple(sorted(((p["book_a"], p["side_a"]), (p["book_b"], p["side_b"]))))): p["pair"]
-                  for p in pairs}
-    from replay.research.overlays import book_mapper
-    mapped = book_mapper(books)
-    result = []
-    for item in items:
-        detail = item["detail"]
-        sides = [(mapped(leg), leg["orientation"]) for leg in detail["legs"]]
-        pair = pair_index.get((detail["scope"], tuple(sorted(sides)))) if len(sides) == 2 and all(
-            b is not None for b, _ in sides) else None
-        for row in detail["probes"]["items"]:
-            result.append({"bundle_id": bundle_id, "event_id": event_id, "lens": lens, "game": game,
-                           "scope": detail["scope"], "market_types": sorted({books[b]["market_type"]
-                               for b in item["books"] if books[b].get("market_type")}),
-                           "markets": sorted({leg["market_id"] for leg in detail["legs"] if leg["market_id"]}),
-                           "pairing_class": detail.get("flags", {}).get("pairing_class"),
-                           "settlement_review": detail.get("flags", {}).get("settlement_review"),
-                           "stale_legs": detail.get("flags", {}).get("stale_legs"),
-                           "gap_pair": pair, "gap_pair_state": "ok" if pair is not None else "unavailable",
-                           **row})
-    return result
-
-
-def delayed_summaries(rows):
-    """Causal decision thresholds, t10 first; exact common-unit sums and ratios."""
-    groups = defaultdict(list)
-    for row in rows:
-        for cents in (0, 1, 2, 3):
-            if cents and not at_threshold(row["decision_edge_per_set"], cents):
-                continue
-            for group_by in ("all", "game", "pairing_class", "settlement_review"):
-                group = None if group_by == "all" else row.get(group_by)
-                key = (row["lens"], row["sizing"], row["sequencing"], row["confirm_ms"], row["arrival_ms"],
-                       row["value_unit"], cents, group_by, group)
-                groups[key].append(row)
-    result = []
-    for key, members in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1] != "t10", str(item[0]))):
-        lens, sizing, mode, confirm, arrival, unit, cents, group_by, group = key
-        ratios, matched, values, losses, net, event_net = [], [], [], [], [], defaultdict(Fraction)
-        for row in members:
-            if row["matched_steps"] is not None and row["decision"] and int(row["decision"]["steps"]):
-                ratios.append(Fraction(int(row["matched_steps"]), int(row["decision"]["steps"])))
-            if row["matched_sets"] is not None:
-                matched.append(Fraction(row["matched_sets"]))
-            if row["value_exact"] is not None:
-                values.append(Fraction(row["value_exact"]))
-            if row["leg_loss_gross_exact"] is not None:
-                losses.append(Fraction(row["leg_loss_gross_exact"]))
-            if row["value_exact"] is not None and row["leg_loss_gross_exact"] is not None:
-                amount = Fraction(row["value_exact"]) - Fraction(row["leg_loss_gross_exact"])
-                net.append(amount)
-                event_net[row.get("event_id") or row["bundle_id"]] += amount
-        result.append({"lens": lens, "sizing": sizing, "sequencing": mode, "confirm_ms": confirm,
-                       "arrival_ms": arrival, "value_unit": unit, "threshold_cents": cents,
-                       "group_by": group_by, "group": group, "probes": len(members),
-                       "status_counts": dict(sorted(Counter(r["status"] for r in members).items())),
-                       "decision_edge_unavailable": sum(r["decision_edge_per_set"] is None for r in members),
-                       "resolved_probes": len(net), "events_with_resolved_probes": len(event_net),
-                       "mean_fill_ratio": None if not ratios else exact_ratio(sum(ratios) / len(ratios)),
-                       "median_matched_sets": None if not matched else exact_ratio(statistics.median(matched)),
-                       "value_sum": None if not values else exact_ratio(sum(values)),
-                       "leg_loss_gross_sum": None if not losses else exact_ratio(sum(losses)),
-                       "net_after_loss_sum": None if not net else exact_ratio(sum(net)),
-                       "positive_event_share": None if not event_net else exact_ratio(Fraction(
-                           sum(v > 0 for v in event_net.values()), len(event_net)))})
-    return result
-
-
-def volatility_document(output, bundle_id, event_id, game, books):
-    """Aggregate verified bucket evidence; retain exact totals behind RMS and rates."""
-    files = Files(output)
-    manifest, summary = files.manifest, files.document("summary.json", bounds.MAX_METADATA)
-    entry = files.entry("volatility.ndjson")
-    if entry is None:
-        policy = manifest.get("policy") or {}
-        require("volatility" not in policy.get("groups", []) and "volatility" not in policy,
-                "profile declares volatility without volatility.ndjson.zst identity")
-        return {"state": "unavailable", "reason": "legacy input: volatility not recorded", "pairs": [], "rows": []}
-    require(type(summary.get("volatility")) is dict, "volatility file without summary")
-    pairs = summary["volatility"]["gap_pairs"]
-    require(len(pairs) <= 4096 and len(books) <= MAX_VOLATILITY_SERIES, "research volatility series bound")
-    totals = {}
-    for row in files.lines("volatility.ndjson", max_line=MAX_LINE):
-        require(row["type"] in ("book", "gap"), "unknown volatility row type")
-        fields = {"type", "scope", "bucket", "start_ns", "end_ns", "samples", "horizons"}
-        fields |= ({"book", "two_sided_ns", "mid_changes", "top_updates", "spread_sum2"} if row["type"] == "book"
-                   else {"pair", "defined_ns", "below_unit_ns"})
-        require(set(row) == fields, "research volatility row fields")
-        kind, index = row["type"], row["book"] if row["type"] == "book" else row["pair"]
-        key = (kind, index)
-        if key not in totals:
-            require(len(totals) < MAX_VOLATILITY_SERIES, "research volatility series bound")
-            totals[key] = {"samples": 0, "horizons": {}}
-        total = totals[key]
-        total["samples"] += row["samples"]
-        for horizon, stats in row["horizons"].items():
-            require(set(stats) == {"n", "sum_abs2", "sum_sq4", "max_abs2", "jumps"},
-                    "research volatility horizon fields")
-            require(len(total["horizons"]) < 8 or horizon in total["horizons"], "research volatility horizon bound")
-            target = total["horizons"].setdefault(horizon, {"n": 0, "sum_sq4": 0, "sum_abs2": 0,
-                                                         "max_abs2": 0, "jumps": {}})
-            target["n"] += stats["n"]
-            for field in ("sum_sq4", "sum_abs2"):
-                target[field] += int(stats[field])
-            target["max_abs2"] = max(target["max_abs2"], int(stats["max_abs2"]))
-            require(len(stats["jumps"]) <= 6, "research volatility jump bound")
-            for jump, count in stats["jumps"].items():
-                target["jumps"][jump] = target["jumps"].get(jump, 0) + count
-    # A recorded group with no defined samples is known unavailable, not absent.
-    for book in range(len(books)):
-        totals.setdefault(("book", book), {"samples": 0, "horizons": {}})
-    for pair in pairs:
-        totals.setdefault(("gap", pair["pair"]), {"samples": 0, "horizons": {}})
-    require(len(totals) <= MAX_VOLATILITY_SERIES, "research volatility series bound")
-    rows = []
-    pair_by_index = {p["pair"]: p for p in pairs}
-    require(len(pair_by_index) == len(pairs), "duplicate volatility pair")
-    for (kind, index), total in sorted(totals.items()):
-        require(kind != "book" or 0 <= index < len(books), "volatility book outside table")
-        require(kind != "gap" or index in pair_by_index, "volatility gap outside table")
-        member_books = [index] if kind == "book" else [pair_by_index[index][f"book_{s}"] for s in ("a", "b")]
-        for horizon in ("1000", "3000"):
-            stats = total["horizons"].get(horizon)
-            n = 0 if stats is None else stats["n"]
-            rows.append({"bundle_id": bundle_id, "event_id": event_id, "game": game, "type": kind,
-                         "book": index if kind == "book" else None, "pair": index if kind == "gap" else None,
-                         "market_types": sorted({books[b]["market_type"] for b in member_books
-                                                  if books[b].get("market_type")}),
-                         "horizon_ms": int(horizon), "samples": total["samples"], "n": n,
-                         "state": "ok" if n else "unavailable",
-                         "sum_sq4": None if stats is None else str(stats["sum_sq4"]),
-                         "rms": None if not n else math.sqrt(stats["sum_sq4"] / n) / 20000,
-                         "jumps": {} if stats is None else {j: {"count": count,
-                             "rate": None if not n else exact_ratio(Fraction(count, n))}
-                             for j, count in sorted(stats["jumps"].items(), key=lambda item: int(item[0]))}})
-    return {"state": "ok", "reason": None, "pairs": pairs, "rows": rows,
-            "unavailable": summary["volatility"].get("unavailable", [])}
-
-
-def pair_loss_comparisons(probes, volatility):
-    """Only exact event+native-side pairs join; lens/probe settings remain distinct."""
-    rms = {(r["bundle_id"], r["pair"], r["horizon_ms"]): r for r in volatility if r["type"] == "gap"}
-    groups = defaultdict(list)
-    for row in probes:
-        if row["gap_pair"] is None:
-            continue
-        key = tuple(row[k] for k in ("bundle_id", "lens", "gap_pair", "sizing", "sequencing", "confirm_ms", "arrival_ms", "value_unit"))
-        groups[key].append(row)
-    result = []
-    for key, members in sorted(groups.items(), key=lambda item: str(item[0])):
-        bundle, lens, pair, sizing, mode, confirm, arrival, unit = key
-        losses = [Fraction(r["leg_loss_gross_exact"]) for r in members if r["leg_loss_gross_exact"] is not None]
-        result.append({"bundle_id": bundle, "lens": lens, "pair": pair, "sizing": sizing, "sequencing": mode,
-                       "confirm_ms": confirm, "arrival_ms": arrival, "value_unit": unit,
-                       "resolved_probes": len(losses), "leg_loss_gross_sum": None if not losses else exact_ratio(sum(losses)),
-                       "gap_rms_1s": rms.get((bundle, pair, 1000), {}).get("rms"),
-                       "gap_rms_3s": rms.get((bundle, pair, 3000), {}).get("rms")})
-    return result

@@ -8,10 +8,9 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 
-import pyarrow.parquet as pq
-
 from encoder import encode_stream
 from replay.research import build as builder
+from replay.research.files import Files
 from replay.research.inputs import discover
 from replay.research.jsonio import ResearchError, read_json
 from replay.tests.research_fixtures import ATTEMPT, corpus_result, write_json
@@ -31,7 +30,7 @@ class CorpusInputsTest(unittest.TestCase):
     def build(self, keys=None, out="out", **kwargs):
         target = self.root / out
         version, failures = builder.build(keys or self.keys[:1], target, CONFIG,
-            config_bytes=CONFIG_PATH.read_bytes(), log=lambda _: None, **kwargs)
+            config_bytes=CONFIG_PATH.read_bytes(), log=lambda _: None, results_root=self.root, **kwargs)
         self.assertEqual(failures, [])
         return target / version
 
@@ -46,11 +45,12 @@ class CorpusInputsTest(unittest.TestCase):
                 self.assertEqual(superseded[0]["key_prefix"], "a" * 16)
                 self.assertEqual([i["bundles"] for i in inputs], [1, 1])
         output = self.build()
-        rows = pq.read_table(output / "events.parquet").to_pylist()
+        rows = read_json(output / "events.json")["events"]
         self.assertEqual(rows[0]["key_prefix"], "a" * 16)
         self.assertIsNone(rows[0]["corpus_key"])  # No verified full key exists in this directory.
         output = self.build(self.keys, out="chosen")
-        self.assertIn("superseded_uncommitted", (output / "viability.md").read_text())
+        self.assertEqual([r["state"] for r in read_json(output / "manifest.json")["superseded"]],
+                         ["superseded_uncommitted"])
 
     def test_duplicate_commits_require_explicit_preference(self):
         for key in self.keys:
@@ -73,7 +73,8 @@ class CorpusInputsTest(unittest.TestCase):
                     self.assertEqual(superseded, [{"bundle_id": OK, "key_prefix": "b" * 16,
                                                    "corpus_key": "b" * 16 + "0" * 48, "by": "a" * 16,
                                                    "state": "superseded_failed"}])
-        self.assertIn("superseded_failed", (self.build(self.keys) / "viability.md").read_text())
+        self.assertEqual([r["state"] for r in read_json(self.build(self.keys) / "manifest.json")["superseded"]],
+                         ["superseded_failed"])
 
     def test_failed_only_commits_stay_visible_failures(self):
         for key in self.keys:
@@ -126,18 +127,15 @@ class CorpusInputsTest(unittest.TestCase):
 
             corpus_result(key, OK, before_commit=install)
             output = self.build([key], out="compressed" if compressed else "plain")
-            results.append((pq.read_table(output / "episodes.parquet").to_pylist(),
-                            pq.read_table(output / "probes.parquet").to_pylist(),
-                            read_json(output / "events" / OK / "overlays" / "cross.json")))
-            from scripts.research_independent_check import main as independent_check
-            with redirect_stdout(io.StringIO()) as report:
-                self.assertEqual(independent_check([str(output.parent), str(key)]), 0)
-            self.assertIn("ALL CHECKS PASSED", report.getvalue())
-        self.assertTrue(results[0][0])
+            reader = Files(output / "events" / OK, read_json(output / "events" / OK / "manifest.json"))
+            overlay = reader.document("overlays/cross.json", 1 << 30)
+            chunks = sorted(n[:-4] for n in reader.manifest["files"] if n.startswith("probes/"))
+            results.append((overlay, [(n, list(reader.lines(n, max_line=1 << 24))) for n in chunks]))
+        self.assertTrue(results[0][0]["items"])
         self.assertTrue(results[0][1])
         # Storage changes the semantic manifest digest, not economic rows.
         for result in results:
-            result[2].pop("semantic_sha256")
+            result[0].pop("semantic_sha256")
         self.assertEqual(results[0], results[1])
 
     def test_real_profile_layout3_without_levels(self):
@@ -163,8 +161,8 @@ class CorpusInputsTest(unittest.TestCase):
         corpus_result(self.keys[0], OK, groups=("profile",), before_commit=install)
         output = self.build()
         pack = read_json(output / "events" / OK / "manifest.json")
-        self.assertTrue(pack["tiles"]["raw"])
-        self.assertEqual(pack["execution_realism"]["volatility"], "ok")
+        self.assertTrue(pack["transitions"]["logical"]["records"] > 0)
+        self.assertEqual(pack["transitions"]["path"].rsplit("/", 1)[1], "transitions.ndjson.zst")
 
     def test_compressed_availability_matches_plain_and_cli_resolves_root(self):
         corpus_result(self.keys[0], OK)
@@ -188,11 +186,14 @@ class CorpusInputsTest(unittest.TestCase):
         from replay.research.__main__ import main
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(main(["verify", str(alias / self.keys[1].name)]), 0)
-            self.assertEqual(main(["build", str(alias / self.keys[1].name), "--out", str(self.root / "cli")]), 0)
+            self.assertEqual(main(["build", str(alias / self.keys[1].name), "--out", str(self.root / "cli"),
+                                   "--results-root", str(alias)]), 0)
         pointer = read_json(self.root / "cli" / "current.json")
         compressed = self.root / "cli" / pointer["version"]
-        self.assertEqual(read_json(plain / "events" / OK / "availability.json"),
-                         read_json(compressed / "events" / OK / "availability.json"))
+        self.assertEqual(Files(plain / "events" / OK, read_json(plain / "events" / OK / "manifest.json"))
+                         .document("availability.json", 1 << 30),
+                         Files(compressed / "events" / OK, read_json(compressed / "events" / OK / "manifest.json"))
+                         .document("availability.json", 1 << 30))
 
 
 class DeclaredFilesTest(unittest.TestCase):

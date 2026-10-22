@@ -1,4 +1,4 @@
-"""python -m replay.research {verify,build} KEY_DIR [KEY_DIR ...] (docs/specs/RESEARCH_SITE_V1.md)."""
+"""python -m replay.research {verify,build} KEY_DIR [KEY_DIR ...] (docs/specs/RESEARCH_SITE_V1.md, RESEARCH_EVENT_SHOWCASE_V1.md)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 
 from replay.research import build as builder
 from replay.research import config as research_config
+from replay.research.jsonio import ResearchError
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "research.json"
 
@@ -24,6 +25,9 @@ def main(argv=None):
                              help="allow multiple commits per bundle, choosing the last committed input")
         command.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     commands.choices["build"].add_argument("--out", type=Path, required=True)
+    commands.choices["build"].add_argument(
+        "--results-root", type=Path, required=True,
+        help="the corpus results root; every KEY_DIR must resolve inside it (the site serves it read-only)")
     commands.choices["build"].add_argument("--game-state", type=Path, default=None,
                                            help="a local Part A game-state archive root (fallback source)")
     args = parser.parse_args(argv)
@@ -34,8 +38,12 @@ def main(argv=None):
         report = builder.verify_only(args.key_dirs, config, prefer_later=args.prefer_later)
         print(json.dumps(report, indent=1, sort_keys=True))
         return 0 if all(check["pass"] for check in report["checks"]) else 1
+    try:
+        args.results_root = builder.require_inside(args.results_root, args.key_dirs)
+    except ResearchError as error:
+        parser.error(str(error))
     version, failures = builder.build(args.key_dirs, args.out, config, config_bytes=config_bytes,
-                                      game_state_root=args.game_state,
+                                      results_root=args.results_root, game_state_root=args.game_state,
                                       prefer_later=args.prefer_later,
                                       log=lambda line: print(line, file=sys.stderr))
     print(json.dumps({"version": version, "out": str(args.out / version), "pack_failures": failures}, indent=1))

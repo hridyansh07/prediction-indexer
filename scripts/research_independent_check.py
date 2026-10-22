@@ -4,13 +4,13 @@ It shares only the manifest-selected evidence reader, never the build's tables
 or aggregation logic. Zstandard goes through the shared ``encoder`` package.
 For every pack in the current version it:
 
-1. recomputes the overview's bid and ask ``last`` per bucket and book from the
-   profile's ``transitions.ndjson.zst`` with its own algorithm (closed state
-   intervals per book, then a sweep per bucket), and compares every value;
-2. checks that every overlay interval matches one ``episodes.ndjson`` row of its
+1. checks that every overlay interval matches one ``episodes.ndjson`` row of its
    lens (id, times, end reason, censoring) and that the counts agree;
-3. prints per-lens fill totals (count, net sum, largest net and its quantity)
+2. prints per-lens fill totals (count, net sum, largest net and its quantity)
    recomputed from the raw episode rows, for comparison with known numbers.
+
+The price series is no longer built here (RESEARCH_EVENT_SHOWCASE_V1 §3.2), so
+there is no overview to recompute.
 
 Usage:
     python scripts/research_independent_check.py OUT_DIR KEY_DIR [KEY_DIR ...] \
@@ -26,80 +26,15 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from replay.economic_sdk import bounds
 from replay.research.files import Files
-
-
-def rows(output):
-    return Files(output).lines("transitions.ndjson")
-
-
-def intervals(transitions, scopes):
-    """Per book: [(start, end, bid, ask)] for usable states of positive length, in time order."""
-    ends = [int(s["end_ns"]) for s in scopes]
-    per_book, open_state = {}, {}
-    for row in transitions:
-        if row["type"] != "top":
-            continue
-        book, t = row["book"], int(row["t_ns"])
-        previous = open_state.pop(book, None)
-        if previous is not None:
-            start, scope, bid, ask, usable = previous
-            stop = min(t, ends[scope])
-            if usable and stop > start:
-                per_book.setdefault(book, []).append((start, stop, bid, ask))
-        price = lambda quote: None if quote is None else int(quote[0])  # noqa: E731
-        open_state[book] = (t, row["scope"], price(row["bid"]), price(row["ask"]), row["validity"] == "usable")
-    for book, (start, scope, bid, ask, usable) in open_state.items():
-        if usable and ends[scope] > start:
-            per_book.setdefault(book, []).append((start, ends[scope], bid, ask))
-    return per_book
-
-
-def expected_last(per_book, books, start, end, bucket):
-    count = -(-(end - start) // bucket)
-    result = {}
-    for book in range(books):
-        bid, ask = [None] * count, [None] * count
-        for a, b, quote_bid, quote_ask in per_book.get(book, []):
-            first, last = (a - start) // bucket, (b - 1 - start) // bucket
-            for index in range(max(0, first), min(count - 1, last) + 1):
-                # Intervals arrive in time order, so the latest overlapping one wins.
-                if quote_bid is not None:
-                    bid[index] = quote_bid
-                if quote_ask is not None:
-                    ask[index] = quote_ask
-        result[book] = (bid, ask)
-    return result
-
-
-def check_overview(pack_dir, profile_output):
-    overview = json.loads((pack_dir / "overview.json").read_bytes())
-    summary = Files(profile_output).document("summary.json", bounds.MAX_METADATA)
-    scopes = summary["transition_scopes"]
-    start, end, bucket = int(overview["start_ns"]), int(overview["end_ns"]), int(overview["bucket_ns"])
-    per_book = intervals(rows(profile_output), scopes)
-    expected = expected_last(per_book, len(summary["transition_books"]), start, end, bucket)
-    compared = mismatches = 0
-    for series in overview["books"]:
-        bid, ask = expected[series["book"]]
-        for side, values in (("bid", bid), ("ask", ask)):
-            for index, value in enumerate(values):
-                compared += 1
-                if series[side]["last"][index] != value:
-                    mismatches += 1
-                    if mismatches <= 5:
-                        print(f"    MISMATCH book {series['book']} {side} bucket {index}: "
-                              f"pack {series[side]['last'][index]} vs recomputed {value}")
-    return compared, mismatches
 
 
 def decimal(value):
     return format(value.numerator / value.denominator, ".6f") if value.denominator != 1 else str(value.numerator)
 
 
-def check_overlay(pack_dir, lens, lens_config, group_output):
-    overlay = json.loads((pack_dir / "overlays" / f"{lens}.json").read_bytes())
+def check_overlay(pack_dir, pack, lens, lens_config, group_output):
+    overlay = Files(pack_dir, pack).document(f"overlays/{lens}.json", 1 << 30)
     files = Files(group_output)
     episodes = list(files.lines("episodes.ndjson"))
     by_id = {row["episode_id"]: row for row in episodes}
@@ -149,13 +84,10 @@ def main(argv=None):
         result = keys[pack["provenance"]["corpus_key"][:16]] / bundle
         attempt = result / "run" / pack["provenance"]["attempt"]
         print(f"{bundle} ({pack['title']})")
-        compared, mismatches = check_overview(pack_dir, attempt / config["lenses"]["profile"]["group"] / "output")
-        failures += mismatches > 0
-        print(f"  overview bid/ask last: {compared} values compared, {mismatches} mismatches")
         for lens, state in pack["lenses"].items():
             if state["state"] != "ok" or "overlay" not in state:
                 continue
-            report = check_overlay(pack_dir, lens, config["lenses"][lens], attempt / config["lenses"][lens]["group"] / "output")
+            report = check_overlay(pack_dir, pack, lens, config["lenses"][lens], attempt / config["lenses"][lens]["group"] / "output")
             failures += report["unmatched"] > 0 or not report["count_equal"]
             print(f"  {lens}: {json.dumps(report)}")
     print("FAILED" if failures else "ALL CHECKS PASSED")
