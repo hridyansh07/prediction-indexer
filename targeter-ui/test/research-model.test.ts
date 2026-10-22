@@ -347,6 +347,7 @@ function item(id: string, start: number, end: number): IntervalItem {
     metrics: [
       { name: 'duration', value: String((end - start) * 1000), unit: 'ms' },
     ],
+    probes: { state: 'ok', reason: null, count: 0, chunk: null },
     detail: { kind: 'net' },
   };
 }

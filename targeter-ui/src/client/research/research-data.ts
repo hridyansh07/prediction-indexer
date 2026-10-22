@@ -1,8 +1,12 @@
 // Loading research files: every byte is checked against its manifest before use (spec §5.1).
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  parsePackManifest,
   resolveCorpusBase,
+  resolveResultsBase,
   verifyIdentity,
+  verifyLogical,
   type AvailabilityDocument,
   type CorpusManifest,
   type CurrentPointer,
@@ -13,9 +17,15 @@ import {
   type PackManifest,
   type RawTile,
 } from './research-model';
+import { SeriesClient, type WorkerLike } from './research-series-client';
+import { parseProbeChunk, type ProbeRecord } from './research-probes';
 
 export const CORPUS_BASE = resolveCorpusBase(
   import.meta.env.VITE_CORPUS_BASE_URL as string | undefined,
+  import.meta.env.DEV,
+);
+export const RESULTS_BASE = resolveResultsBase(
+  import.meta.env.VITE_RESULTS_BASE_URL as string | undefined,
   import.meta.env.DEV,
 );
 const IMMUTABLE = Number.POSITIVE_INFINITY;
@@ -87,9 +97,32 @@ export async function loadPack(
     throw new CorpusUnavailable(
       `No research pack for ${bundleId} in version ${corpus.pointer.version}`,
     );
-  return parse<PackManifest>(
-    await fetchVerified(`${corpus.pointer.version}/${entry.pack}`, entry),
+  return parsePackManifest(
+    parse<unknown>(
+      await fetchVerified(`${corpus.pointer.version}/${entry.pack}`, entry),
+    ),
   );
+}
+
+/**
+ * A pack file's bytes as the browser receives them. A `.zst` file is decoded by the
+ * browser (Content-Encoding: zstd), so the bytes are checked against the manifest's
+ * logical identity: length, SHA-256 and record count.
+ */
+export async function packBytes(
+  corpus: Corpus,
+  pack: PackManifest,
+  name: string,
+): Promise<Uint8Array> {
+  const entry = pack.files[name];
+  if (!entry)
+    throw new CorpusUnavailable(
+      `${name} is not in the pack for ${pack.bundle_id}`,
+    );
+  const path = `events/${pack.bundle_id}/${name}`;
+  const bytes = await fetchBytes(`${corpus.pointer.version}/${path}`);
+  await verifyLogical(bytes, entry.logical, path);
+  return bytes;
 }
 
 export async function packFile<T>(
@@ -97,17 +130,16 @@ export async function packFile<T>(
   pack: PackManifest,
   name: string,
 ): Promise<T> {
-  const identity = pack.files[name];
-  if (!identity)
-    throw new CorpusUnavailable(
-      `${name} is not in the pack for ${pack.bundle_id}`,
-    );
-  return parse<T>(
-    await fetchVerified(
-      `${corpus.pointer.version}/events/${pack.bundle_id}/${name}`,
-      identity,
-    ),
-  );
+  return parse<T>(await packBytes(corpus, pack, name));
+}
+
+/** An episode's probe rows: its chunk is fetched and verified, then indexed by episode id. */
+export async function probeChunk(
+  corpus: Corpus,
+  pack: PackManifest,
+  chunk: string,
+): Promise<Map<string, ProbeRecord[]>> {
+  return parseProbeChunk(await packBytes(corpus, pack, chunk));
 }
 
 export const researchKeys = {
@@ -117,6 +149,25 @@ export const researchKeys = {
   file: (version: string, bundle: string, name: string) =>
     ['research', version, bundle, name] as const,
 };
+
+export function useProbeChunk(
+  corpus: Corpus | undefined,
+  pack: PackManifest | undefined,
+  chunk: string | null,
+) {
+  return useQuery({
+    queryKey: researchKeys.file(
+      corpus?.pointer.version ?? '',
+      pack?.bundle_id ?? '',
+      chunk ?? '',
+    ),
+    queryFn: () => probeChunk(corpus!, pack!, chunk!),
+    enabled: corpus !== undefined && pack !== undefined && chunk !== null,
+    staleTime: IMMUTABLE,
+    gcTime: 10 * 60_000,
+    retry: false,
+  });
+}
 
 export function useCorpus() {
   return useQuery({
@@ -163,3 +214,57 @@ export type {
   OverlayDocument,
   RawTile,
 };
+
+export type SeriesState =
+  | { status: 'loading' }
+  | { status: 'error'; error: Error }
+  | {
+      status: 'ready';
+      client: SeriesClient;
+      overview: GridDocument;
+      tiles: number[];
+    };
+
+/**
+ * The event's price series: a worker streams the committed transitions file
+ * (Content-Encoding: zstd) through the WASM module, which verifies its logical
+ * identity. Nothing is drawn unless that check passes.
+ */
+export function useSeries(pack: PackManifest): SeriesState {
+  const [state, setState] = useState<SeriesState>({ status: 'loading' });
+  useEffect(() => {
+    if (!RESULTS_BASE) {
+      setState({
+        status: 'error',
+        error: new CorpusUnavailable(
+          'VITE_RESULTS_BASE_URL is not configured for this build.',
+        ),
+      });
+      return;
+    }
+    setState({ status: 'loading' });
+    const worker = new Worker(
+      new URL('./research-series.worker.ts', import.meta.url),
+      { type: 'module' },
+    );
+    const client = new SeriesClient(worker as unknown as WorkerLike);
+    let live = true;
+    client
+      .open(`${RESULTS_BASE}/${pack.transitions.path}`, {
+        books: pack.books,
+        scopes: pack.scopes,
+        series_config: pack.series_config,
+        identity: pack.transitions.logical,
+      })
+      .then(
+        ({ overview, tiles }) =>
+          live && setState({ status: 'ready', client, overview, tiles }),
+        (error: Error) => live && setState({ status: 'error', error }),
+      );
+    return () => {
+      live = false;
+      client.dispose();
+    };
+  }, [pack]);
+  return state;
+}

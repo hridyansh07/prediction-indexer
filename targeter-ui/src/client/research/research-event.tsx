@@ -15,15 +15,24 @@ import {
   useCorpus,
   usePack,
   usePackFile,
+  useProbeChunk,
+  useSeries,
   type Corpus,
+  type SeriesState,
 } from './research-data';
+import {
+  filterProbeRows,
+  PROBE_COLUMNS,
+  probeFilterOptions,
+  probeRows,
+  type ProbeFilter,
+} from './research-probes';
 import {
   ResearchChart,
   type BookStyle,
   type PlotLayout,
 } from './research-chart';
 import {
-  chooseTier,
   displayLabel,
   fixedYRange,
   formatOffset,
@@ -41,8 +50,8 @@ import {
   nextMoment,
   offsetSeconds,
   parseLayers,
+  planTiles,
   rawToChart,
-  tilesInRange,
   valuesAt,
   withLayers,
   type AvailabilityDocument,
@@ -92,7 +101,6 @@ const LENS_SHORT: Record<string, string> = {
 };
 const lensColor = (lens: string) => LENS_COLORS[lens] ?? '#9595a3';
 const lensShort = (lens: string) => LENS_SHORT[lens] ?? lens.slice(0, 6);
-const TILE_MINUTES = 10;
 const SPEEDS = [1, 10, 60, 300];
 
 export function bookStyles(books: PackBook[]): BookStyle[] {
@@ -178,24 +186,16 @@ export function ResearchEventPage() {
 }
 
 function useTiles(
-  corpus: Corpus,
   pack: PackManifest,
+  series: SeriesState,
   kind: '1s' | 'raw' | null,
   names: string[],
 ) {
+  const client = series.status === 'ready' ? series.client : null;
   return useQueries({
-    queries: (kind === null ? [] : names).map((name) => ({
-      queryKey: researchKeys.file(
-        corpus.pointer.version,
-        pack.bundle_id,
-        `tiles/${kind}/${name}.json`,
-      ),
-      queryFn: () =>
-        packFile<GridDocument | RawTile>(
-          corpus,
-          pack,
-          `tiles/${kind}/${name}.json`,
-        ),
+    queries: (kind === null || client === null ? [] : names).map((name) => ({
+      queryKey: ['research', 'tile', pack.bundle_id, kind, name, client?.id],
+      queryFn: () => client!.tile(kind!, Number(name)),
       staleTime: Number.POSITIVE_INFINITY,
       gcTime: 5 * 60_000,
       retry: false,
@@ -258,13 +258,15 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
   const [speed, setSpeed] = useState(60);
   const [autoPause, setAutoPause] = useState(true);
 
-  const overview = usePackFile<GridDocument>(corpus, pack, 'overview.json');
+  const series = useSeries(pack);
+  const overviewData = series.status === 'ready' ? series.overview : null;
+  const seriesError = series.status === 'error' ? series.error : undefined;
   const availability = usePackFile<AvailabilityDocument>(
     corpus,
     pack,
-    'availability.json',
+    'availability.json.zst',
   );
-  const game = usePackFile<GameDocument>(corpus, pack, 'game.json');
+  const game = usePackFile<GameDocument>(corpus, pack, 'game.json.zst');
   const overlays = useOverlays(corpus, pack, layers);
   const overlayError = overlays.find((o) => o.error)?.error as
     | Error
@@ -302,19 +304,20 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
   );
 
   const span = view[1] - view[0];
-  const tier = chooseTier(span);
-  const tileKind = tier === 'overview' ? null : tier;
-  const tileNames = tileKind
-    ? tilesInRange(view[0], view[1], TILE_MINUTES, pack.tiles[tileKind])
-    : [];
-  const tiles = useTiles(corpus, pack, tileKind, tileNames);
+  const plan = planTiles(
+    view,
+    pack.series_config.tile_minutes,
+    series.status === 'ready' ? series.tiles : [],
+  );
+  const { tier, kind: tileKind, names: tileNames } = plan;
+  const tiles = useTiles(pack, series, tileKind, tileNames);
   const tilesReady = tiles.every((t) => t.data) && tiles.length > 0;
   const tileError = tiles.find((t) => t.error)?.error as Error | undefined;
 
   const overviewChart = useMemo(
     () =>
-      overview.data ? gridsToChart([overview.data], pack.books, start) : null,
-    [overview.data, pack.books, start],
+      overviewData ? gridsToChart([overviewData], pack.books, start) : null,
+    [overviewData, pack.books, start],
   );
   const tileData = tiles.map((t) => t.data);
   const tileKey = tileNames.join(',') + tileKind + tilesReady;
@@ -345,11 +348,11 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
   );
   const unusableEverywhere = useMemo(() => {
     const set = new Set<number>();
-    overview.data?.books.forEach(
+    overviewData?.books.forEach(
       (b) => b.usable_ppm.every((v) => v === 0) && set.add(b.book),
     );
     return set;
-  }, [overview.data]);
+  }, [overviewData]);
 
   // Playback: the cursor advances in event time; auto-pause stops at the next moment.
   const frame = useRef<number | null>(null);
@@ -446,7 +449,7 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
   const toPx = (t: number) => ((t - view[0]) / span) * layout.width;
   const groups = legendGroups(pack.books);
   const firstPaintError =
-    overview.error ?? availability.error ?? game.error ?? overlayError;
+    seriesError ?? availability.error ?? game.error ?? overlayError;
   const trackLayers = layers.map((lens, i) => ({
     lens,
     label: pack.lenses[lens].label,
@@ -556,7 +559,11 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
         </div>
       ) : null}
 
-      <section className="research-plot" aria-label="Price history">
+      <section
+        className="research-plot"
+        aria-label="Price history"
+        data-series={series.status === 'ready' ? 'verified' : series.status}
+      >
         {chart ? (
           <ResearchChart
             data={chart}
@@ -575,7 +582,11 @@ function Terminal({ corpus, pack }: { corpus: Corpus; pack: PackManifest }) {
             tier={tileKind && tilesReady ? tier : 'overview'}
           />
         ) : (
-          <div className="empty-state">Loading the overview…</div>
+          <div className="empty-state">
+            {seriesError
+              ? 'No price series: the transitions file did not load or verify.'
+              : 'Streaming and verifying the price series…'}
+          </div>
         )}
         <Tracks
           left={layout.left}
@@ -931,83 +942,208 @@ function EpisodePanel(props: {
   const s = offsetSeconds(item.start_ns, start);
   const detail = item.detail as Record<string, unknown>;
   return (
-    <dl className="episode">
-      <div>
-        <dt>Lens</dt>
-        <dd>
-          <span
-            className="lens-tag"
-            style={{ '--lens': lensColor(lens) } as CSSProperties}
-          >
-            {lensShort(lens)}
-          </span>{' '}
-          {pack.lenses[lens]?.label}
-        </dd>
-      </div>
-      <div>
-        <dt>Kind</dt>
-        <dd>{item.label}</dd>
-      </div>
-      <div>
-        <dt>Start</dt>
-        <dd className="mono">
-          {formatOffset(s)} · {formatUtc(start, s)}
-        </dd>
-      </div>
-      <div>
-        <dt>End reason</dt>
-        <dd>
-          {item.end_reason}
-          {item.censored ? ' (censored)' : ''}
-        </dd>
-      </div>
-      {item.metrics.map((m) => (
-        <div key={m.name}>
-          <dt>{m.name === 'net' ? 'Net (modeled)' : m.name}</dt>
-          <dd className="mono">
-            {m.value} {m.unit}
+    <>
+      <dl className="episode">
+        <div>
+          <dt>Lens</dt>
+          <dd>
+            <span
+              className="lens-tag"
+              style={{ '--lens': lensColor(lens) } as CSSProperties}
+            >
+              {lensShort(lens)}
+            </span>{' '}
+            {pack.lenses[lens]?.label}
           </dd>
         </div>
-      ))}
-      <div>
-        <dt>Books</dt>
-        <dd>
-          {item.books
-            .map((b) => {
-              const book = pack.books[b];
-              if (!book) return String(b);
-              const status = book.market_status
-                ? ` (${book.market_status})`
-                : '';
-              return `${displayLabel(book)} · ${book.venue}${status}`;
-            })
-            .join(' + ')}
-        </dd>
-      </div>
-      {Object.entries(detail)
-        .filter(([k]) => k !== 'legs' && k !== 'end_books' && k !== 'kind')
-        .map(([k, v]) => (
-          <div key={k}>
-            <dt>{k}</dt>
+        <div>
+          <dt>Kind</dt>
+          <dd>{item.label}</dd>
+        </div>
+        <div>
+          <dt>Start</dt>
+          <dd className="mono">
+            {formatOffset(s)} · {formatUtc(start, s)}
+          </dd>
+        </div>
+        <div>
+          <dt>End reason</dt>
+          <dd>
+            {item.end_reason}
+            {item.censored ? ' (censored)' : ''}
+          </dd>
+        </div>
+        {item.metrics.map((m) => (
+          <div key={m.name}>
+            <dt>{m.name === 'net' ? 'Net (modeled)' : m.name}</dt>
             <dd className="mono">
-              {typeof v === 'string' ? v : JSON.stringify(v)}
+              {m.value} {m.unit}
             </dd>
           </div>
         ))}
-      <div>
-        <dt>Provenance</dt>
-        <dd className="mono small">
-          corpus {String(pack.provenance.corpus_key ?? '').slice(0, 16)} ·
-          semantic{' '}
-          {String(pack.lenses[lens]?.semantic_sha256 ?? '').slice(0, 12)} ·
-          snapshot {String(pack.provenance.snapshot_sha256 ?? '').slice(0, 12)}{' '}
-          · version {props.corpus.pointer.version}
-        </dd>
-      </div>
-      {metric(item, 'net') === undefined && (
-        <p className="muted">No fill: this episode carries duration only.</p>
+        <div>
+          <dt>Books</dt>
+          <dd>
+            {item.books
+              .map((b) => {
+                const book = pack.books[b];
+                if (!book) return String(b);
+                const status = book.market_status
+                  ? ` (${book.market_status})`
+                  : '';
+                return `${displayLabel(book)} · ${book.venue}${status}`;
+              })
+              .join(' + ')}
+          </dd>
+        </div>
+        {Object.entries(detail)
+          .filter(
+            ([k]) =>
+              k !== 'legs' &&
+              k !== 'end_books' &&
+              k !== 'kind' &&
+              k !== 'probes',
+          )
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd className="mono">
+                {typeof v === 'string' ? v : JSON.stringify(v)}
+              </dd>
+            </div>
+          ))}
+        <div>
+          <dt>Provenance</dt>
+          <dd className="mono small">
+            corpus {String(pack.provenance.corpus_key ?? '').slice(0, 16)} ·
+            semantic{' '}
+            {String(pack.lenses[lens]?.semantic_sha256 ?? '').slice(0, 12)} ·
+            snapshot{' '}
+            {String(pack.provenance.snapshot_sha256 ?? '').slice(0, 12)} ·
+            version {props.corpus.pointer.version}
+          </dd>
+        </div>
+        {metric(item, 'net') === undefined && (
+          <p className="muted">No fill: this episode carries duration only.</p>
+        )}
+      </dl>
+      <ProbesPanel
+        key={`${lens}:${item.id}`}
+        item={item}
+        pack={pack}
+        corpus={props.corpus}
+      />
+    </>
+  );
+}
+
+/** The selected episode's execution probes: its chunk is fetched and verified on demand. */
+function ProbesPanel(props: {
+  item: IntervalItem;
+  pack: PackManifest;
+  corpus: Corpus;
+}) {
+  const { item, pack, corpus } = props;
+  const ref = item.probes;
+  const chunk = ref.state === 'ok' ? ref.chunk : null;
+  const loaded = useProbeChunk(corpus, pack, chunk);
+  const [filter, setFilter] = useState<ProbeFilter>({
+    sizing: null,
+    sequencing: null,
+  });
+  const probes = loaded.data?.get(item.id);
+  const rows = useMemo(() => (probes ? probeRows(probes) : []), [probes]);
+  const options = useMemo(() => probeFilterOptions(rows), [rows]);
+  const shown = useMemo(() => filterProbeRows(rows, filter), [rows, filter]);
+  const status =
+    ref.state === 'unavailable'
+      ? 'unavailable'
+      : chunk === null
+        ? 'none'
+        : loaded.error
+          ? 'error'
+          : probes
+            ? 'ready'
+            : 'loading';
+  return (
+    <section className="probes-panel" data-state={status} aria-label="Probes">
+      <h3>Execution probes</h3>
+      {status === 'unavailable' && (
+        <p className="muted">
+          Probes unavailable{ref.reason ? `: ${ref.reason}` : ''}.
+        </p>
       )}
-    </dl>
+      {status === 'none' && (
+        <p className="muted">This episode has no probe rows.</p>
+      )}
+      {status === 'loading' && <p className="muted">Loading probes…</p>}
+      {status === 'error' && (
+        <div className="error-state probes-error" role="alert">
+          {(loaded.error as Error).message}
+        </div>
+      )}
+      {status === 'ready' && (
+        <>
+          <div className="probes-filters research-filters">
+            <label>
+              Sizing{' '}
+              <select
+                aria-label="Sizing filter"
+                value={filter.sizing ?? ''}
+                onChange={(e) =>
+                  setFilter({ ...filter, sizing: e.target.value || null })
+                }
+              >
+                <option value="">All</option>
+                {options.sizing.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Sequencing{' '}
+              <select
+                aria-label="Sequencing filter"
+                value={filter.sequencing ?? ''}
+                onChange={(e) =>
+                  setFilter({ ...filter, sequencing: e.target.value || null })
+                }
+              >
+                <option value="">All</option>
+                {options.sequencing.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+            <span className="muted small probes-count">
+              {shown.length} of {rows.length} probes
+            </span>
+          </div>
+          <div className="probes-wrap">
+            <table className="probes-table">
+              <thead>
+                <tr>
+                  {PROBE_COLUMNS.map((c) => (
+                    <th key={c.key}>{c.label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((row, i) => (
+                  <tr key={i} data-status={row.status}>
+                    {PROBE_COLUMNS.map((c) => (
+                      <td key={c.key} className="mono">
+                        {String(row[c.key])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
   );
 }
 
