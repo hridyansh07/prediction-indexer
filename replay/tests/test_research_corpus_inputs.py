@@ -62,6 +62,30 @@ class CorpusInputsTest(unittest.TestCase):
             self.assertEqual(events[0].root, keys[-1] / OK)
             self.assertEqual(superseded[0]["key_prefix"], keys[0].name)
 
+    def test_successful_commit_wins_over_failed_commit_in_both_orders(self):
+        corpus_result(self.keys[0], OK)
+        corpus_result(self.keys[1], OK, status="FAILED", failed_group="cross")
+        for keys in (self.keys, self.keys[::-1]):
+            for prefer_later in (False, True):
+                with self.subTest(order=keys, prefer_later=prefer_later):
+                    events, superseded, _ = discover(keys, CONFIG, prefer_later=prefer_later)
+                    self.assertEqual(events[0].root, self.keys[0] / OK)
+                    self.assertEqual(superseded, [{"bundle_id": OK, "key_prefix": "b" * 16,
+                                                   "corpus_key": "b" * 16 + "0" * 48, "by": "a" * 16,
+                                                   "state": "superseded_failed"}])
+        self.assertIn("superseded_failed", (self.build(self.keys) / "viability.md").read_text())
+
+    def test_failed_only_commits_stay_visible_failures(self):
+        for key in self.keys:
+            corpus_result(key, OK, status="FAILED", failed_group="cross")
+        with self.assertRaisesRegex(ResearchError, "multiple committed"):
+            discover(self.keys, CONFIG)
+        events, superseded, _ = discover(self.keys, CONFIG, prefer_later=True)
+        self.assertEqual(events[0].root, self.keys[1] / OK)
+        self.assertIn({"bundle_id": OK, "check": "bench_status", "pass": False, "message": "FAILED"},
+                      events[0].checks)
+        self.assertNotIn("state", superseded[0])
+
     def test_invalid_receipt_cannot_hide_committed_result(self):
         for key in self.keys:
             corpus_result(key, OK)

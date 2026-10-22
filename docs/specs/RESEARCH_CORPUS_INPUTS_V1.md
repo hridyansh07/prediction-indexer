@@ -33,8 +33,9 @@ so the four keys form one corpus:
 | 3 | `de01c48d0cf4541e` | 4 | 95f0a99 |
 | 4 | `8de7c45e618ff1dc` | 2 | 8717107 |
 
-The key roots also hold 8 uncommitted failed-attempt directories for bundles
-that later committed under a later key: 2 in key 1, 5 in key 2 and 1 in key 3.
+The key roots also hold 8 directories for bundles that later committed under a
+later key: 2 in key 1, 5 in key 2 and 1 in key 3. They are committed FAILED
+receipts, not uncommitted attempts (§4).
 The run's `run2-corpus-bundles.tsv` names the authoritative directory for every
 bundle.
 
@@ -99,6 +100,14 @@ Replace "the last key directory wins" (`inputs.discover`) with:
 - Uncommitted or invalid directories never win over a committed one. They are
   listed in the corpus manifest and `viability.md` as `superseded_uncommitted`,
   with their key prefix.
+- A committed result whose receipt `status` is a runner failure (anything but
+  `SUCCESS` or `GAME_STATE_UNAVAILABLE`, the statuses `replay/corpus/pipeline.py`
+  records as done) never wins over a successful commit, whatever the argument
+  order and with or without `--prefer-later`. It is listed as
+  `superseded_failed`. Only commits of the same kind compete under the
+  `--prefer-later` rule, so a bundle with failed commits only stays an explicit
+  failed event (its `bench_status` check fails), and two of them still need
+  `--prefer-later`.
 - A bundle with no committed result anywhere remains an explicit `uncommitted`
   event, as today.
 - The existing check that each key directory holds exactly one corpus key stays.
@@ -141,7 +150,9 @@ Replace "the last key directory wins" (`inputs.discover`) with:
 5. **Multi-key choice.** Bundle X is uncommitted in key 1 and committed in key 2,
    whatever the argument order: key 2 is chosen and key 1 is listed. Two committed
    results fail, or the later one wins with `--prefer-later`. A bundle never
-   committed stays `uncommitted`.
+   committed stays `uncommitted`. A successful commit beats a committed FAILED
+   one in both orders, with or without `--prefer-later`, and the FAILED one is
+   listed as `superseded_failed`. Failed-only commits stay a visible failure.
 6. **AppleDouble.** `._episodes.ndjson.zst` and `.DS_Store` in a key directory
    and in `--out` change nothing. An identical rebuild is still reused.
 7. **Legacy.** The existing plain-file fixtures and test suites pass unchanged.

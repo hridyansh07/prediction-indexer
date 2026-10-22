@@ -8,6 +8,7 @@ the committed context, and records one explicit state for each of them.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,8 @@ from replay.research.jsonio import ResearchError, read_json
 BUNDLE = re.compile(r"bundle_[0-9a-f]{24}")
 ATTEMPT = re.compile(r"[0-9a-f]{32}")
 MAX_MESSAGE = 2000
+# Receipt statuses the corpus runner records as done (replay/corpus/pipeline.py).
+SUCCEEDED = frozenset({"SUCCESS", "GAME_STATE_UNAVAILABLE"})
 
 
 @dataclass
@@ -46,6 +49,21 @@ class Event:
         self.checks.append({"bundle_id": self.bundle_id, "check": name, "pass": bool(passed),
                             "message": None if message is None else str(message)[:MAX_MESSAGE]})
 
+    def load(self):
+        """Parse this event's context and committed game state, re-checking the binding.
+
+        Discovery verifies but does not keep them: a corpus is discovered whole
+        before any pack is built, so only the event being built holds them.
+        """
+        if self.context_state == "ok":
+            self.context = _bound_context(self)
+        path = self.root / "game_state" / "game_state.json"
+        if self.state == "ok" and path.is_file():
+            self.game_state_document = read_json(path)
+
+    def release(self):
+        self.context = self.game_state_document = None
+
     def output(self, lens):
         state = self.lenses.get(lens)
         return None if state is None or state["state"] != "ok" else state["output"]
@@ -58,8 +76,9 @@ def _sha256(path):
 def discover(key_dirs, config, *, prefer_later=False):
     """Return (events sorted by bundle id, superseded, inputs).
 
-    Verified commits win over incomplete attempts. Ambiguous commits require
-    explicit preference; every losing directory remains visible.
+    Verified commits win over incomplete attempts, and successful commits over
+    failed ones. Ambiguous commits require explicit preference; every losing
+    directory remains visible.
     """
     candidates, chosen, superseded, inputs = {}, {}, [], []
     for key_dir in key_dirs:
@@ -87,10 +106,14 @@ def discover(key_dirs, config, *, prefer_later=False):
         inputs.append({"key_prefix": key_dir.name, "corpus_key": key, "bundles": len(bundles)})
     for bundle, events in candidates.items():
         committed = [e for e in events if e.receipt_sha256 is not None and e.state != "receipt_invalid"]
-        if len(committed) > 1 and not prefer_later:
+        # A committed failure is a finished attempt, not a competing result: any
+        # successful commit wins over it, whatever the argument order.
+        succeeded = [e for e in committed if e.receipt["status"] in SUCCEEDED]
+        pool = succeeded or committed
+        if len(pool) > 1 and not prefer_later:
             raise ResearchError(f"{bundle}: multiple committed results; use --prefer-later: "
-                                + ", ".join(e.key_prefix for e in committed))
-        winner = (committed or events)[-1]
+                                + ", ".join(e.key_prefix for e in pool))
+        winner = (pool or events)[-1]
         chosen[bundle] = winner
         for event in events:
             if event is winner:
@@ -99,6 +122,8 @@ def discover(key_dirs, config, *, prefer_later=False):
                    "corpus_key": event.corpus_key, "by": winner.key_prefix}
             if event not in committed:
                 row["state"] = "superseded_uncommitted"
+            elif event not in pool:
+                row["state"] = "superseded_failed"
             superseded.append(row)
     superseded.sort(key=lambda row: (row["bundle_id"], row["key_prefix"]))
     return [chosen[b] for b in sorted(chosen)], superseded, inputs
@@ -128,7 +153,6 @@ def classify(root, key_prefix, config):
     event.check("bench_status", status == "SUCCESS", status)
     _choose_attempt(event)
     _context(event)
-    _game_state(event)
     _lens_states(event, config)
     return event
 
@@ -165,13 +189,7 @@ def _context(event):
         event.check("context_binding", True, "missing")
         return
     try:
-        receipt = read_json(directory / "receipt.json")
-        actual = _sha256(directory / "context.json")
-        expected = event.result["context"]["snapshot_sha256"]
-        if receipt.get("snapshot_sha256") != actual or actual != expected:
-            raise ResearchError(f"context sha256 {actual} vs receipt {receipt.get('snapshot_sha256')} "
-                                f"vs result {expected}")
-        event.context = read_json(directory / "context.json")
+        _bound_context(event)   # parsed to prove it, then dropped (Event.load)
         event.context_state = "ok"
         event.check("context_binding", True, "ok")
     except Exception as error:
@@ -180,10 +198,16 @@ def _context(event):
         event.check("context_binding", False, event.message)
 
 
-def _game_state(event):
-    path = event.root / "game_state" / "game_state.json"
-    if path.is_file():
-        event.game_state_document = read_json(path)
+def _bound_context(event):
+    directory = event.root / "context"
+    receipt = read_json(directory / "receipt.json")
+    data = (directory / "context.json").read_bytes()
+    actual = hashlib.sha256(data).hexdigest()
+    expected = event.result["context"]["snapshot_sha256"]
+    if receipt.get("snapshot_sha256") != actual or actual != expected:
+        raise ResearchError(f"context sha256 {actual} vs receipt {receipt.get('snapshot_sha256')} "
+                            f"vs result {expected}")
+    return json.loads(data)   # the bytes that were hashed
 
 
 def _failure_message(event, group):

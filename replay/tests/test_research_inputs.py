@@ -74,6 +74,26 @@ class InputsTest(unittest.TestCase):
         self.assertEqual((bad.state, bad.context_state), ("context_invalid", "invalid"))
         self.assertEqual((missing.state, missing.context_state, missing.context), ("ok", "missing", None))
 
+    def test_discovery_retains_no_documents_until_an_event_is_loaded(self):
+        game = {"game_state_version": 1, "state": "ok"}
+        corpus_result(self.key, B1, game_state=game)
+        corpus_result(self.key, B2)
+        events = self.one()[0]
+        # A whole corpus is discovered before any pack is built; holding every
+        # parsed context at once needed ~14 GB for run2's 1,212 bundles.
+        self.assertEqual([(e.context_state, e.context, e.game_state_document) for e in events],
+                         [("ok", None, None), ("ok", None, None)])
+        event = events[0]
+        event.load()
+        self.assertEqual(event.context, json.loads((self.key / B1 / "context" / "context.json").read_bytes()))
+        self.assertEqual(event.game_state_document, game)
+        event.release()
+        self.assertEqual((event.context, event.game_state_document), (None, None))
+        # The binding is checked again on load: evidence replaced after discovery fails.
+        (self.key / B2 / "context" / "context.json").write_bytes(b'{"replaced":true}\n')
+        with self.assertRaisesRegex(ResearchError, "context sha256"):
+            events[1].load()
+
     def test_attempt_choice(self):
         corpus_result(self.key, B1, success_marker=False)
         corpus_result(self.key, B2, success_marker=False, attempts=(ATTEMPT, "b" * 32))
@@ -92,7 +112,8 @@ class InputsTest(unittest.TestCase):
         self.assertEqual([(e.bundle_id, e.key_prefix) for e in events],
                          [(B1, "bbbbbbbbbbbbbbbb"), (B3, "aaaaaaaaaaaaaaaa")])
         self.assertEqual(superseded, [{"bundle_id": B1, "key_prefix": "aaaaaaaaaaaaaaaa",
-                                       "corpus_key": "a" * 16 + "0" * 48, "by": "bbbbbbbbbbbbbbbb"}])
+                                       "corpus_key": "a" * 16 + "0" * 48, "by": "bbbbbbbbbbbbbbbb",
+                                       "state": "superseded_failed"}])
         self.assertEqual([i["bundles"] for i in inputs], [2, 1])
 
     def test_key_directory_must_prefix_its_corpus_key(self):

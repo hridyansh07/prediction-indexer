@@ -154,6 +154,7 @@ def build(key_dirs, out, config, *, config_bytes, game_state_root=None, log=prin
         probe_budget = realism.ProbeBudget()
         for event in events:
             pack_state, pack_error, facts, rows = None, None, None, []
+            event.load()
             if event.state == "ok":
                 if event.lenses["profile"]["state"] != "ok":
                     pack_state = "no_profile"
@@ -175,6 +176,7 @@ def build(key_dirs, out, config, *, config_bytes, game_state_root=None, log=prin
             log(f"{event.bundle_id} state={event.state} pack={pack_state}"
                 + (f" error={pack_error}" if pack_error else ""))
             event_rows.append(event_row(event, config, pack_state, pack_error, facts, rows))
+            event.release()
             episodes += rows
         checks = [check for event in events for check in event.checks]
         files = {}

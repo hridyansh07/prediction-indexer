@@ -16,8 +16,10 @@ strategy runtime: it reads the outputs the corpus runner committed. Specificatio
   fail unless `--prefer-later` is supplied (on either `verify` or `build`), in
   which case the last **committed** input wins. Incomplete or invalid attempts
   never displace a commit; they remain `superseded_uncommitted` in the manifest
-  and viability report with their key prefix. No commit anywhere remains an
-  explicit uncommitted or receipt-invalid event.
+  and viability report with their key prefix. A successful commit always beats a
+  committed failure (listed as `superseded_failed`); a bundle with failed commits
+  only stays a visible failure. No commit anywhere remains an explicit
+  uncommitted or receipt-invalid event.
 - The CLI resolves key-directory arguments once with `Path.resolve()`. This
   canonicalizes symlinked results roots (including macOS `/var` → `/private/var`)
   before the strict reader checks for symlinked parents. Symlinks inside the
@@ -121,6 +123,11 @@ Contexts may pin outcomes document version 1 or version 2. The strict preparatio
 reader validates version-2 execution terms, including their change-point order,
 when research loads committed game state or a local game-state archive. Reading
 either version preserves the committed context bytes and identities.
+
+Discovery verifies every context binding but keeps no parsed context or game
+state: a run2-sized corpus (1,212 contexts, ~1.6 MB each) held at once needed
+~14 GB. `build` loads one event's documents, re-checking the binding, and
+releases them once that event's pack and row are written.
 
 Modules: `inputs` (discovery, attempts, lens states, context binding), `series`
 (overview and tiles from `transitions.ndjson.zst`), `overlays` (the SDK episode
