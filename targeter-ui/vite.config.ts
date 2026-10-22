@@ -1,51 +1,37 @@
-import { createReadStream, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { handleMounts, mountsFromEnv } from './research-serve';
 
-// Local research: RESEARCH_CORPUS_DIR=<build output> serves that directory
-// read-only at /corpus in the dev server, so /research works offline.
-function researchCorpus(): Plugin {
-  const root = process.env.RESEARCH_CORPUS_DIR;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Local research: RESEARCH_CORPUS_DIR (the build output) is served read-only at
+// /corpus and RESEARCH_RESULTS_DIR (the corpus results root) at /results, so
+// /research works offline. The mount logic is shared with the e2e server.
+function researchMounts(): Plugin {
   return {
-    name: 'research-corpus',
+    name: 'research-mounts',
     apply: 'serve',
     configureServer(server) {
-      if (!root) return;
-      const base = path.resolve(root);
-      server.middlewares.use('/corpus', (request, response, next) => {
-        if (request.method !== 'GET' && request.method !== 'HEAD')
-          return next();
-        const relative = decodeURIComponent((request.url ?? '/').split('?')[0]);
-        const file = path.resolve(base, '.' + relative);
-        if (file !== base && !file.startsWith(base + path.sep)) {
-          response.statusCode = 403;
-          return response.end();
-        }
-        let size: number;
-        try {
-          const stat = statSync(file);
-          if (!stat.isFile()) throw new Error('not a file');
-          size = stat.size;
-        } catch {
-          response.statusCode = 404;
-          return response.end();
-        }
-        const type = file.endsWith('.json')
-          ? 'application/json'
-          : file.endsWith('.md')
-            ? 'text/markdown; charset=utf-8'
-            : 'application/octet-stream';
-        response.setHeader('Content-Type', type);
-        response.setHeader('Content-Length', String(size));
-        response.setHeader('Cache-Control', 'no-cache');
-        if (request.method === 'HEAD') return response.end();
-        createReadStream(file).pipe(response);
+      const mounts = mountsFromEnv();
+      if (!mounts['/corpus'] && !mounts['/results']) return;
+      server.middlewares.use((request, response, next) => {
+        handleMounts(mounts, request, response).then(
+          (handled) => (handled ? undefined : next()),
+          next,
+        );
       });
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), researchCorpus()],
+  plugins: [react(), researchMounts()],
+  resolve: {
+    // The wasm-bindgen output of `yarn build:wasm` (wasm/research-series/pkg).
+    alias: { '@research-series': path.join(HERE, 'wasm/research-series') },
+  },
+  // The research worker imports the wasm glue as an ES module.
+  worker: { format: 'es' },
 });

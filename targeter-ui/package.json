@@ -6,15 +6,15 @@
   "packageManager": "yarn@1.22.19",
   "scripts": {
     "dev": "yarn build && yarn start",
-    "build": "tsc -p tsconfig.server.json && vite build",
-    "build:client": "vite build",
-    "build:wasm": "cargo build --manifest-path wasm/research-series/Cargo.toml --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir wasm/research-series/pkg \"${CARGO_TARGET_DIR:-wasm/research-series/target}/wasm32-unknown-unknown/release/research_series.wasm\"",
+    "build": "yarn build:wasm && tsc -p tsconfig.server.json && vite build",
+    "build:client": "yarn build:wasm && vite build",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "format": "prettier --write .",
     "lint": "prettier --check . && eslint .",
     "lint:fix": "prettier --write . && eslint . --fix",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.node.json",
     "test": "tsx --test test/*.test.ts",
-    "e2e:research": "tsx e2e/research.e2e.ts",
+    "e2e:research": "yarn build:wasm && tsx e2e/research.e2e.ts",
     "start": "node dist-server/server/index.js"
   },
   "dependencies": {
