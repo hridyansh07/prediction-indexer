@@ -34,7 +34,8 @@ export interface CorpusManifest {
     key_prefix: string;
     corpus_key: string | null;
     by: string;
-    state: string;
+    // Absent when a commit was superseded by a later commit (inputs.discover).
+    state?: 'superseded_uncommitted' | 'superseded_failed';
   }[];
   events: Record<string, Identity & { pack: string }>;
   files: Record<string, Identity>;
@@ -1091,6 +1092,8 @@ export function corpusStrip(
     events: rows.length,
     eventsByState: tally(rows.map((r) => r.state)),
     withPage: rows.filter((r) => r.pack === 'ok').length,
-    supersededByState: tally(manifest.superseded.map((s) => s.state)),
+    supersededByState: tally(
+      manifest.superseded.map((s) => s.state ?? 'superseded'),
+    ),
   };
 }

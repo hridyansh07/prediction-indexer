@@ -95,6 +95,8 @@ test('corpus strip: version, inputs, events by state, events with a page, supers
       { state: 'superseded_failed' },
       { state: 'superseded_uncommitted' },
       { state: 'superseded_failed' },
+      // A commit superseded by a later commit carries no state (inputs.discover).
+      {},
     ],
   } as unknown as CorpusManifest;
   const strip = corpusStrip(manifest, [
@@ -112,6 +114,7 @@ test('corpus strip: version, inputs, events by state, events with a page, supers
     ],
     withPage: 2,
     supersededByState: [
+      ['superseded', 1],
       ['superseded_failed', 2],
       ['superseded_uncommitted', 1],
     ],
