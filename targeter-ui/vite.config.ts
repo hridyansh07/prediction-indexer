@@ -7,7 +7,8 @@ import { handleMounts, mountsFromEnv } from './research-serve';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 // Local research: RESEARCH_CORPUS_DIR (the build output) is served read-only at
-// /corpus and RESEARCH_RESULTS_DIR (the corpus results root) at /results, so
+// /corpus, RESEARCH_RESULTS_DIR (the corpus results root) at /results and
+// RESEARCH_AGGREGATES_DIR (the aggregate output) at /aggregates, so
 // /research works offline. The mount logic is shared with the e2e server.
 function researchMounts(): Plugin {
   return {
@@ -15,7 +16,7 @@ function researchMounts(): Plugin {
     apply: 'serve',
     configureServer(server) {
       const mounts = mountsFromEnv();
-      if (!mounts['/corpus'] && !mounts['/results']) return;
+      if (Object.keys(mounts).length === 0) return;
       server.middlewares.use((request, response, next) => {
         handleMounts(mounts, request, response).then(
           (handled) => (handled ? undefined : next()),

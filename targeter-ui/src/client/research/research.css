@@ -543,3 +543,64 @@ dl dd {
 .corpus-strip dd {
   margin: 0;
 }
+
+.research-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.research-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 8px 14px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.research-tabs button.on {
+  color: inherit;
+  border-bottom-color: var(--periwinkle);
+}
+.research-filters select[multiple] {
+  height: auto;
+  padding: 2px 4px;
+}
+.research-page section h2 {
+  font-size: 15px;
+  margin: 24px 0 4px;
+}
+.agg-notes .reason {
+  margin-top: 2px;
+}
+.agg-top {
+  padding: 8px 12px 12px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  min-width: 600px;
+}
+.agg-more {
+  margin: 8px 0;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0 12px;
+  background: var(--surface-raised);
+  color: inherit;
+  cursor: pointer;
+}
+.agg-chart {
+  margin: 8px 0 12px;
+}
+.agg-chart figcaption {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.agg-chart .u-legend {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}

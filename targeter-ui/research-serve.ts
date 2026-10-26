@@ -3,6 +3,7 @@
 // One implementation shared by the Vite dev plugin and the e2e server:
 //   /corpus  serves RESEARCH_CORPUS_DIR   (the replay.research build output)
 //   /results serves RESEARCH_RESULTS_DIR  (the corpus results root)
+//   /aggregates serves RESEARCH_AGGREGATES_DIR (the replay.research.aggregate output)
 //
 // GET and HEAD only. A path must stay inside its root, resolve to a regular file,
 // and have no symlink in any component below the root. A `*.zst` file is sent as
@@ -157,15 +158,18 @@ export async function serveMount(
 export interface Mounts {
   '/corpus'?: string;
   '/results'?: string;
+  '/aggregates'?: string;
 }
 
-/** The mounts configured by RESEARCH_CORPUS_DIR and RESEARCH_RESULTS_DIR. */
+/** The mounts configured by RESEARCH_CORPUS_DIR, RESEARCH_RESULTS_DIR and RESEARCH_AGGREGATES_DIR. */
 export function mountsFromEnv(env: NodeJS.ProcessEnv = process.env): Mounts {
   const mounts: Mounts = {};
   if (env.RESEARCH_CORPUS_DIR)
     mounts['/corpus'] = path.resolve(env.RESEARCH_CORPUS_DIR);
   if (env.RESEARCH_RESULTS_DIR)
     mounts['/results'] = path.resolve(env.RESEARCH_RESULTS_DIR);
+  if (env.RESEARCH_AGGREGATES_DIR)
+    mounts['/aggregates'] = path.resolve(env.RESEARCH_AGGREGATES_DIR);
   return mounts;
 }
 

@@ -12,6 +12,8 @@ import {
   type EventsIndex,
   type LensStateName,
 } from './research-model';
+import { AggregatesTab } from './research-aggregates';
+import { parseTab, withTab, type TabName } from './aggregates-model';
 import './research.css';
 
 const decoder = new TextDecoder();
@@ -23,6 +25,41 @@ async function loadIndex(corpus: Corpus) {
 }
 
 export function ResearchCorpusPage() {
+  const [params, setParams] = useSearchParams();
+  const tab = parseTab(params);
+  const select = (next: TabName) =>
+    setParams(withTab(params, next), { replace: true });
+  return (
+    <div className="research-page">
+      <div className="page-heading">
+        <span className="eyebrow">RESEARCH</span>
+        <h1>{tab === 'aggregates' ? 'Aggregates' : 'Events × lenses'}</h1>
+        <p>
+          {tab === 'aggregates'
+            ? 'Cross-event views from verified aggregate files. Values are shown as the documents carry them.'
+            : 'Every committed corpus result and every lens, from verified files. Open an event to see its prices, lens layers and episodes.'}
+        </p>
+      </div>
+      <div className="research-tabs" role="tablist" aria-label="Research">
+        {(['aggregates', 'events'] as const).map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            aria-selected={tab === name}
+            className={tab === name ? 'on' : undefined}
+            onClick={() => select(name)}
+          >
+            {name === 'aggregates' ? 'Aggregates' : 'Events'}
+          </button>
+        ))}
+      </div>
+      {tab === 'aggregates' ? <AggregatesTab /> : <EventsTab />}
+    </div>
+  );
+}
+
+function EventsTab() {
   const corpus = useCorpus();
   const loaded = useQuery({
     queryKey: ['research', corpus.data?.pointer.version ?? '', 'index'],
@@ -32,26 +69,14 @@ export function ResearchCorpusPage() {
     retry: false,
   });
   const error = corpus.error ?? loaded.error;
-  return (
-    <div className="research-page">
-      <div className="page-heading">
-        <span className="eyebrow">RESEARCH · CORPUS</span>
-        <h1>Events × lenses</h1>
-        <p>
-          Every committed corpus result and every lens, from verified files.
-          Open an event to see its prices, lens layers and episodes.
-        </p>
-      </div>
-      {error ? (
-        <div className="error-state" role="alert">
-          {(error as Error).message}
-        </div>
-      ) : !corpus.data || !loaded.data ? (
-        <div className="empty-state">Loading and verifying the corpus…</div>
-      ) : (
-        <CorpusView corpus={corpus.data} index={loaded.data} />
-      )}
+  return error ? (
+    <div className="error-state" role="alert">
+      {(error as Error).message}
     </div>
+  ) : !corpus.data || !loaded.data ? (
+    <div className="empty-state">Loading and verifying the corpus…</div>
+  ) : (
+    <CorpusView corpus={corpus.data} index={loaded.data} />
   );
 }
 

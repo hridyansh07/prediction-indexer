@@ -2,6 +2,7 @@
 //
 //   RESEARCH_CORPUS_DIR=<replay.research build --out dir> \
 //   RESEARCH_RESULTS_DIR=<the --results-root of that build> yarn e2e:research
+// Optionally RESEARCH_AGGREGATES_DIR=<aggregate output> also drives the Aggregates tab.
 //
 // It builds the production client (vite build), serves it from a small static
 // server together with the shared research mounts (research-serve.ts: /corpus is
@@ -50,6 +51,9 @@ const CORPUS = process.env.RESEARCH_CORPUS_DIR
   : '';
 const RESULTS = process.env.RESEARCH_RESULTS_DIR
   ? path.resolve(process.env.RESEARCH_RESULTS_DIR)
+  : '';
+const AGGREGATES = process.env.RESEARCH_AGGREGATES_DIR
+  ? path.resolve(process.env.RESEARCH_AGGREGATES_DIR)
   : '';
 const OUTPUT = path.resolve(
   process.env.E2E_OUTPUT ?? path.join(tmpdir(), 'research-e2e'),
@@ -489,7 +493,7 @@ async function corpusPage(
     viewport: { width: 1440, height: 1000 },
   });
   watch(page, report);
-  await page.goto(`${BASE}/research`);
+  await page.goto(`${BASE}/research?tab=events`);
   await page.waitForSelector('.research-table .row:not(.head)', {
     timeout: 30_000,
   });
@@ -540,7 +544,9 @@ async function corpusPage(
     viewport: { width: 1440, height: 1000 },
   });
   watch(shared, report);
-  await shared.goto(`${BASE}/research?lens=${lens}&game=${game}&state=ok`);
+  await shared.goto(
+    `${BASE}/research?tab=events&lens=${lens}&game=${game}&state=ok`,
+  );
   await shared.waitForSelector('.research-table .row:not(.head)', {
     timeout: 30_000,
   });
@@ -1224,6 +1230,102 @@ async function existingRoutes(browser: Browser): Promise<Report[]> {
   return reports;
 }
 
+async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
+  const report: Report = {
+    page: '/research (aggregates)',
+    checks: [],
+    problems: [],
+  };
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
+  });
+  watch(page, report);
+  await page.goto(`${BASE}/research`);
+  await page.waitForSelector('[data-testid="agg-siblings"] .row:not(.head)', {
+    timeout: 30_000,
+  });
+  await page.waitForLoadState('networkidle');
+  check(
+    report,
+    'the Aggregates tab is the default',
+    (await page.locator('[role="tab"][aria-selected="true"]').innerText()) ===
+      'Aggregates',
+  );
+  check(
+    report,
+    'coverage strip and population statement render',
+    (await page.locator('[data-testid="agg-coverage"] dd').count()) > 0 &&
+      (await page.locator('[data-testid="agg-population"]').count()) === 1,
+  );
+  for (const panel of ['agg-siblings', 'agg-edge', 'agg-duration'])
+    check(
+      report,
+      `${panel} renders rows`,
+      (await page.locator(`[data-testid="${panel}"] .row:not(.head)`).count()) >
+        0,
+    );
+  check(
+    report,
+    'edge panel draws a chart',
+    (await page.locator('[data-testid="agg-edge"] .u-over').count()) > 0,
+  );
+  // Expand the first class and follow a top pair to its event page.
+  await page
+    .locator('[data-testid="agg-siblings"] button[aria-expanded]')
+    .first()
+    .click();
+  await page.waitForSelector('[data-testid="agg-top-pairs"]');
+  const link = page.locator('[data-testid="agg-top-pairs"] a').first();
+  const hasTop = (await link.count()) > 0;
+  check(report, 'an expanded class lists its top pairs', hasTop);
+  if (hasTop) {
+    const href = (await link.getAttribute('href')) ?? '';
+    await link.click();
+    await page.waitForURL(/\/research\/events\//);
+    const bundle = decodeURIComponent(href.split('/').pop() ?? '');
+    check(
+      report,
+      'the top-pair link opens that event',
+      href === `/research/events/${bundle}`,
+    );
+    const known = events.events.find(
+      (e: Json) => e.bundle_id === bundle && e.pack === 'ok',
+    );
+    if (known) {
+      await page.waitForSelector('.research-chart', {
+        timeout: 30_000,
+      });
+      check(
+        report,
+        'the event page has no error state',
+        await noErrorState(page),
+      );
+    }
+  }
+  // Filters live in the URL: reload keeps them.
+  await page.goto(`${BASE}/research?ag_period=week`);
+  await page.waitForSelector('[data-testid="agg-edge"] .row:not(.head)', {
+    timeout: 30_000,
+  });
+  check(
+    report,
+    'the week period filter survives a reload',
+    (await page
+      .locator('select')
+      .filter({ hasText: 'week' })
+      .first()
+      .inputValue()) === 'week',
+  );
+  check(
+    report,
+    'no console errors, exceptions or failed requests',
+    report.problems.length === 0,
+    report.problems.slice(0, 5),
+  );
+  await page.close();
+  return report;
+}
+
 async function phoneCorpus(browser: Browser): Promise<Report> {
   const report: Report = {
     page: '/research (390 px)',
@@ -1232,7 +1334,7 @@ async function phoneCorpus(browser: Browser): Promise<Report> {
   };
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   watch(page, report);
-  await page.goto(`${BASE}/research`);
+  await page.goto(`${BASE}/research?tab=events`);
   await page.waitForSelector('.research-table .row:not(.head)', {
     timeout: 30_000,
   });
@@ -1278,6 +1380,12 @@ async function main() {
     console.error('Run `yarn build:wasm` first (yarn e2e:research does).');
     process.exit(2);
   }
+  if (AGGREGATES && !existsSync(path.join(AGGREGATES, 'current.json'))) {
+    console.error(
+      'RESEARCH_AGGREGATES_DIR must hold current.json (a replay.research.aggregate output).',
+    );
+    process.exit(2);
+  }
   mkdirSync(OUTPUT, { recursive: true });
   const pointer = readJson(path.join(CORPUS, 'current.json'));
   const manifestBytes = readFileSync(path.join(CORPUS, pointer.manifest_key));
@@ -1308,6 +1416,7 @@ async function main() {
   process.env.VITE_UNIVERSE_API_BASE_URL = `${BASE}/universe-api`;
   process.env.VITE_CORPUS_BASE_URL = '/corpus';
   process.env.VITE_RESULTS_BASE_URL = '/results';
+  process.env.VITE_AGGREGATES_BASE_URL = '/aggregates';
   process.env.VITE_REPLAY_SIWE_DOMAIN = `localhost:${PORT}`;
   process.env.VITE_REPLAY_SIWE_URI = `${BASE}/`;
   process.env.VITE_REPLAY_SIWE_STATEMENT = 'Sign in to Prediction Indexer.';
@@ -1329,6 +1438,10 @@ async function main() {
     );
     reports.push(await corpusPage(browser, version, events));
     reports.push(await phoneCorpus(browser));
+    if (AGGREGATES) {
+      console.log('aggregates');
+      reports.push(await aggregatesPage(browser, events));
+    }
     for (const bundle of bundles) {
       console.log(`event ${bundle}`);
       reports.push(await eventPage(browser, version, bundle));

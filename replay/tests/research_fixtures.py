@@ -185,7 +185,7 @@ def context_document(bundle_id):
 def corpus_result(key_dir, bundle_id, *, corpus_key=None, status="SUCCESS", groups=("profile", "cross", "coverage"),
                   excluded=(), failed_group=None, context=True, success_marker=True, attempts=(ATTEMPT,),
                   checks=None, rows=None, episodes=None, commit=True, tamper_context=False, game_state=None,
-                  before_commit=None):
+                  before_commit=None, context_edit=None):
     """Write a bench output into a staging directory and commit it as the corpus runner does."""
     key_dir = Path(key_dir)
     corpus_key = corpus_key or (key_dir.name + "0" * (64 - len(key_dir.name)))
@@ -202,6 +202,8 @@ def corpus_result(key_dir, bundle_id, *, corpus_key=None, status="SUCCESS", grou
     inputs = []
     if context:
         document = context_document(bundle_id)
+        if context_edit is not None:
+            context_edit(document)
         snapshot = (json.dumps(document, sort_keys=True) + "\n").encode()
         (prepared / "context").mkdir(parents=True)
         (prepared / "context" / "context.json").write_bytes(snapshot)

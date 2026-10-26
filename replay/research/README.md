@@ -7,8 +7,7 @@ Specifications: [RESEARCH_SITE_V1](../../docs/specs/RESEARCH_SITE_V1.md) and
 [RESEARCH_EVENT_SHOWCASE_V1](../../docs/specs/RESEARCH_EVENT_SHOWCASE_V1.md)
 (this build is its §3). Prices are not built here: the site streams each bundle's
 committed `transitions.ndjson.zst` (see "Event pack"). Corpus-level aggregates
-(Parquet tables, summaries, reports, volatility, delayed fills) are not built on
-this branch; they live on `feat/research-aggregates`.
+are a separate stage, `aggregate` (see "Aggregates").
 
 ```bash
 .venv/bin/python -m replay.research verify RESULTS/<key16> [RESULTS2/<key16> ...]
@@ -161,3 +160,28 @@ derivation, the probe attach and its retained-state budget), `build` (the
 version writer).
 
 Tests: `.venv/bin/python -m unittest discover -s replay/tests -p 'test_research*.py'`.
+
+## Aggregates
+
+[RESEARCH_AGGREGATES_V1](../../docs/specs/RESEARCH_AGGREGATES_V1.md). A
+separate stage after replay that reads the same committed results and writes
+exact fact tables (Parquet) and cross-event view documents (JSON) for the
+site's Aggregates tab.
+
+```bash
+.venv/bin/python -m replay.research aggregate --prefer-later --results-root RESULTS \
+    RESULTS/<key16> [...] --out .bench/research/aggregates [--jobs 3] \
+    [--config configs/research_aggregates.json]
+.venv/bin/python -m replay.research aggregate-check .bench/research/aggregates/<version>
+```
+
+- `aggregate/extract.py` turns one event into rows of every table in
+  `aggregate/facts.py`; `aggregate/select.py` counts one opportunity once
+  (greedy, by execution at the reference probe, then depth).
+- Each event's rows are a fragment under `OUT/fragments/<bundle>/<sha>/`, keyed
+  by content (context, lens outputs, extractor and configuration), never by the
+  corpus key, and reused on a rerun.
+- `aggregate/views.py` builds the views; `scripts/research_aggregate_check.py`
+  recomputes them independently from the Parquet facts and writes `check.json`.
+- An event that fails a bound is a visible `extract_failed` row; the run exits 1.
+

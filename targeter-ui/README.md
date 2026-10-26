@@ -76,7 +76,7 @@ their drawer closes.
 - `/replay/new` — authenticated desktop Replay request workflow
 - `/replay/admin` — admin-only allowlist management
 - `/replay/jobs/:jobId/output` — reserved Coming soon route
-- `/research` — corpus view: a corpus strip and the events table from `events.json`; filters in the URL (`?lens=cross&game=dota_2&state=ok&q=text`)
+- `/research` — opens on the **Aggregates** tab (see below); `?tab=events` is the corpus view: a corpus strip and the events table from `events.json`; its filters are in the URL (`?tab=events&lens=cross&game=dota_2&state=ok&q=text`)
 - `/research/events/:bundleId` — event terminal: chart, lens layers, episodes and a probes table
 
 Replay production paths use Universe directly. URL fixture controls remain for
@@ -106,8 +106,9 @@ worker, `pkg-node/` for the e2e). Hosts that only run `build:client` (Vercel)
 therefore need a Rust toolchain.
 
 Local work: `RESEARCH_CORPUS_DIR` (the build output) is served read-only at
-`/corpus` and `RESEARCH_RESULTS_DIR` (the corpus results root, the build's
-`--results-root`) at `/results` by `research-serve.ts`, which the Vite dev server
+`/corpus`, `RESEARCH_RESULTS_DIR` (the corpus results root, the build's
+`--results-root`) at `/results` and `RESEARCH_AGGREGATES_DIR` (a
+`replay.research.aggregate` output) at `/aggregates` by `research-serve.ts`, which the Vite dev server
 and the e2e share. GET/HEAD only; paths stay inside the root, are regular files and
 have no symlink in any component.
 
@@ -116,8 +117,30 @@ RESEARCH_CORPUS_DIR=../.bench/research/out RESEARCH_RESULTS_DIR=<results root> \
   yarn workspace prediction-indexer-targeter-ui vite
 ```
 
-`VITE_CORPUS_BASE_URL` and `VITE_RESULTS_BASE_URL` default to `/corpus` and
-`/results` in development. The research routes are lazy-loaded.
+`VITE_CORPUS_BASE_URL`, `VITE_RESULTS_BASE_URL` and `VITE_AGGREGATES_BASE_URL`
+default to `/corpus`, `/results` and `/aggregates` in development. The research routes are lazy-loaded.
+
+### Aggregates tab
+
+The Aggregates tab ([spec](../docs/specs/RESEARCH_AGGREGATES_V1.md) §6, §10.1)
+reads `current.json`, then `<version>/manifest.json`, then the view documents
+under `views/`, and checks each file's SHA-256 and byte length against the
+manifest before use (the same `verifyIdentity` as the corpus loader). A missing
+`RESEARCH_AGGREGATES_DIR` shows a "no aggregates mounted" state; the Events tab is
+unaffected. Panels: the coverage strip and population statement, sibling
+disagreement classes (expand for `top_pairs`, each linking to the event
+terminal; the large `sibling_pairs` view loads only on "Load all pairs"), edge by
+period (day/week, uPlot charts, table; zero periods stay visible) and
+disagreement duration by venue pair (`share_ge` thresholds as columns). The tab
+and the filters (`ag_game`, `ag_types`, `ag_pair`, `ag_rel`, `ag_lens`,
+`ag_kind`, `ag_period`, `ag_review`) live in the URL. Values are the documents'
+display floats with the exact string in the tooltip; the site only filters and
+sorts.
+
+```bash
+RESEARCH_CORPUS_DIR=... RESEARCH_RESULTS_DIR=... RESEARCH_AGGREGATES_DIR=<aggregate out> \
+  yarn workspace prediction-indexer-targeter-ui vite
+```
 
 An opt-in end-to-end test builds the client and drives it in the system Chrome
 (playwright-core, no browser download) against a real research build and a local
@@ -127,6 +150,9 @@ fixture Universe; it is not part of `yarn test`. It needs the `zstd` CLI:
 RESEARCH_CORPUS_DIR=../.bench/research/out RESEARCH_RESULTS_DIR=<results root> \
   yarn workspace prediction-indexer-targeter-ui e2e:research
 ```
+
+Set `RESEARCH_AGGREGATES_DIR` as well and it also drives the Aggregates tab
+(panels render, a class expands, a top-pair link opens its event).
 
 For every event it checks that the transitions request carried
 `Content-Encoding: zstd` and verified, the chart is drawn within 3 s, every ok lens

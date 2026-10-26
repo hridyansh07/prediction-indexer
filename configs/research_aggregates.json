@@ -1,0 +1,8 @@
+{
+  "aggregates_version": 1,
+  "lenses": ["cross", "cover_cross", "cover_same", "multi", "complement"],
+  "reference_probe": {"sizing": "edge", "confirm_ms": 500, "arrival_ms": 500, "sequencing": "simultaneous"},
+  "duration_thresholds_ms": [1000, 10000, 60000],
+  "top_pairs_per_class": 20,
+  "percentiles": ["0.75", "0.9", "0.99"]
+}
