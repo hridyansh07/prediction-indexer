@@ -754,9 +754,27 @@ async function eventPage(
   );
   check(report, 'no error state after load', await noErrorState(page));
   const ink = await canvasInk(page);
-  check(report, 'chart canvas is not blank', ink > 200, {
+  // Any coloured ink: sparse events (books pinned at 0 and 100) draw little.
+  check(report, 'chart canvas is not blank', ink > 0, {
     colourfulSamples: ink,
   });
+  // A hidden chart measures 0 wide; the tracks must not take a negative width.
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.research-chart')!.style.display =
+      'none';
+  });
+  await sleep(300);
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.research-chart')!.style.display = '';
+  });
+  await sleep(300);
+  const negative = report.problems.filter((p) => p.includes('negative value'));
+  check(
+    report,
+    'hidden chart leaves no negative track width',
+    negative.length === 0,
+    negative.slice(0, 2),
+  );
   const legend = await page.locator('.legend-entry').count();
   check(
     report,
@@ -1180,6 +1198,7 @@ async function eventPage(
 async function existingRoutes(browser: Browser): Promise<Report[]> {
   const reports: Report[] = [];
   for (const route of ['/', '/history', '/decisions', '/replay']) {
+    console.log(`route ${route}`);
     const report: Report = { page: route, checks: [], problems: [] };
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
@@ -1269,9 +1288,21 @@ async function main() {
     throw new Error('corpus manifest does not match current.json');
   const version: string = pointer.version;
   const events = readJson(path.join(CORPUS, version, 'events.json'));
+  // E2E_BUNDLES (comma-separated bundle ids) reruns a subset, e.g. a run's failures.
+  const only = new Set(
+    (process.env.E2E_BUNDLES ?? '').split(',').filter((id) => id),
+  );
   const bundles = events.events
     .filter((e: Json) => e.pack === 'ok')
-    .map((e: Json) => e.bundle_id as string);
+    .map((e: Json) => e.bundle_id as string)
+    .filter((id: string) => only.size === 0 || only.has(id));
+  const unknown = [...only].filter((id) => !bundles.includes(id));
+  if (unknown.length) {
+    console.error(
+      `E2E_BUNDLES not in this build with a pack: ${unknown.join(', ')}`,
+    );
+    process.exit(2);
+  }
 
   const dist = mkdtempSync(path.join(tmpdir(), 'research-dist-'));
   process.env.VITE_UNIVERSE_API_BASE_URL = `${BASE}/universe-api`;
@@ -1302,16 +1333,25 @@ async function main() {
       console.log(`event ${bundle}`);
       reports.push(await eventPage(browser, version, bundle));
     }
+    console.log('existing routes');
     reports.push(...(await existingRoutes(browser)));
   } finally {
-    await browser.close();
+    // The report is written before shutdown: after a long run, browser.close()
+    // has been seen to never resolve, which used to lose the whole summary.
+    writeFileSync(
+      path.join(OUTPUT, 'report.json'),
+      JSON.stringify(reports, null, 1),
+    );
+    console.log('closing the browser');
+    const closed = await Promise.race([
+      browser.close().then(() => true),
+      sleep(30_000).then(() => false),
+    ]);
+    if (!closed)
+      console.log('browser.close() did not finish in 30 s; exiting anyway');
     server.close();
     universe.kill();
   }
-  writeFileSync(
-    path.join(OUTPUT, 'report.json'),
-    JSON.stringify(reports, null, 1),
-  );
   let failed = 0;
   for (const report of reports) {
     const bad = report.checks.filter((c) => !c.pass);

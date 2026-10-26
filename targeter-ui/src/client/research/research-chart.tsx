@@ -206,6 +206,9 @@ export function ResearchChart(props: Props) {
     );
     plot.current = instance;
     const observer = new ResizeObserver(() => {
+      // A detached or hidden element measures 0 wide; uPlot would then report a
+      // negative plot width (0 minus the axes) and the tracks would draw with it.
+      if (element.clientWidth <= 0) return;
       instance.setSize({ width: element.clientWidth, height });
       const ratio = window.devicePixelRatio || 1;
       latest.current.onLayout({
