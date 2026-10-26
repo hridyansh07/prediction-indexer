@@ -1,29 +1,46 @@
 // Opt-in end-to-end test of the research site against a real research build.
 //
-//   RESEARCH_CORPUS_DIR=<replay.research build --out dir> yarn e2e:research
+//   RESEARCH_CORPUS_DIR=<replay.research build --out dir> \
+//   RESEARCH_RESULTS_DIR=<the --results-root of that build> yarn e2e:research
 //
-// It builds the production client (vite build), serves it with gzip from a small
-// static server together with RESEARCH_CORPUS_DIR at /corpus and a local fixture
-// Event Universe at /universe-api, and drives the system Chrome through
-// playwright-core. Nothing contacts a remote host. Screenshots and report.json go
-// to E2E_OUTPUT (default: <tmp>/research-e2e). Exit status 1 on any failure.
-import { spawn, type ChildProcess } from 'node:child_process';
+// It builds the production client (vite build), serves it from a small static
+// server together with the shared research mounts (research-serve.ts: /corpus is
+// RESEARCH_CORPUS_DIR, /results is RESEARCH_RESULTS_DIR, `*.zst` sent as stored
+// bytes with Content-Encoding: zstd) and a local fixture Event Universe at
+// /universe-api, and drives the system Chrome through playwright-core. Nothing
+// contacts a remote host. Screenshots and report.json go to E2E_OUTPUT (default:
+// <tmp>/research-e2e). Exit status 1 on any failure.
+//
+// For EVERY event it checks that the transitions request carried
+// `Content-Encoding: zstd` and verified, the chart is drawn within 3 s, every ok
+// lens layer loads, the first and last episode of each lens select and load their
+// probe chunk, and there are no console or request errors. The cursor-readout
+// check compares the page with documents produced by the Node build of the SAME
+// WASM module (wasm/research-series/pkg-node) from the decoded file. That is an
+// independent run of the module, not an independent implementation: it is not a
+// Python oracle.
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { build } from 'vite';
+import {
+  handleMounts,
+  mountsFromEnv,
+  resolveInside,
+  sendFile,
+} from '../research-serve';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.resolve(HERE, '..');
@@ -31,62 +48,80 @@ const REPO = path.resolve(UI, '..');
 const CORPUS = process.env.RESEARCH_CORPUS_DIR
   ? path.resolve(process.env.RESEARCH_CORPUS_DIR)
   : '';
+const RESULTS = process.env.RESEARCH_RESULTS_DIR
+  ? path.resolve(process.env.RESEARCH_RESULTS_DIR)
+  : '';
 const OUTPUT = path.resolve(
   process.env.E2E_OUTPUT ?? path.join(tmpdir(), 'research-e2e'),
 );
 const PORT = Number(process.env.E2E_PORT ?? 4317);
 const UNIVERSE_PORT = PORT + 1;
 const BASE = `http://localhost:${PORT}`;
-const BUDGET_BYTES = 3 * 1024 * 1024;
+const FIRST_CHART_BUDGET_MS = 3000;
 
 type Json = Record<string, any>;
 const readJson = (file: string): Json => JSON.parse(readFileSync(file, 'utf8'));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ------------------------------------------------------------------ server
+// ------------------------------------------------------------------ independent documents
 
-function contentType(file: string) {
-  if (file.endsWith('.html')) return 'text/html; charset=utf-8';
-  if (file.endsWith('.js')) return 'text/javascript; charset=utf-8';
-  if (file.endsWith('.css')) return 'text/css; charset=utf-8';
-  if (file.endsWith('.json')) return 'application/json';
-  if (file.endsWith('.svg')) return 'image/svg+xml';
-  if (file.endsWith('.md')) return 'text/markdown; charset=utf-8';
-  return 'application/octet-stream';
+// The Node build of the same WASM module as the page, plus the `zstd` CLI, produce
+// the documents the page is compared with. The module is the same code, so this
+// proves the page's wiring (worker, streaming, drawing), not the series logic itself.
+const nodeRequire = createRequire(import.meta.url);
+const WASM_NODE = path.join(
+  UI,
+  'wasm/research-series/pkg-node/research_series.js',
+);
+
+function zstdDecode(file: string): Buffer {
+  return execFileSync('zstd', ['-dc', '-q', file], {
+    maxBuffer: 2 * 1024 * 1024 * 1024,
+  });
+}
+const readZst = (file: string): Json =>
+  JSON.parse(zstdDecode(file).toString('utf8'));
+const readZstLines = (file: string): Json[] =>
+  zstdDecode(file)
+    .toString('utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
+
+interface Oracle {
+  overview: Json;
+  minutes: number[];
+  tile(kind: '1s' | 'raw', minute: number): Json;
 }
 
+/** The overview and tiles of an event, from the decoded committed transitions file. */
+function oracleFor(pack: Json): Oracle {
+  const { Series } = nodeRequire(WASM_NODE);
+  const series = new Series(
+    JSON.stringify({
+      books: pack.books,
+      scopes: pack.scopes,
+      series_config: pack.series_config,
+      identity: pack.transitions.logical,
+    }),
+  );
+  const decoded = zstdDecode(path.join(RESULTS, pack.transitions.path));
+  for (let at = 0; at < decoded.length; at += 1 << 20)
+    series.push(decoded.subarray(at, at + (1 << 20)));
+  const overview = JSON.parse(Buffer.from(series.finish()).toString('utf8'));
+  const minutes: number[] = Array.from(series.tiles());
+  return {
+    overview,
+    minutes,
+    tile: (kind, minute) =>
+      JSON.parse(Buffer.from(series.tile(kind, minute)).toString('utf8')),
+  };
+}
+
+// ------------------------------------------------------------------ server
+
 function startServer(dist: string): Promise<http.Server> {
-  const gzipCache = new Map<string, Buffer>();
-  const serveFile = (
-    request: http.IncomingMessage,
-    response: http.ServerResponse,
-    file: string,
-  ) => {
-    const type = contentType(file);
-    const compressible = /json|javascript|css|html|svg|markdown/.test(type);
-    response.setHeader('Content-Type', type);
-    response.setHeader('Cache-Control', 'no-cache');
-    if (
-      compressible &&
-      /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''))
-    ) {
-      let body = gzipCache.get(file);
-      if (!body) {
-        body = gzipSync(readFileSync(file), { level: 6 });
-        gzipCache.set(file, body);
-      }
-      response.setHeader('Content-Encoding', 'gzip');
-      response.setHeader('Content-Length', String(body.length));
-      return response.end(request.method === 'HEAD' ? undefined : body);
-    }
-    const body = readFileSync(file);
-    response.setHeader('Content-Length', String(body.length));
-    response.end(request.method === 'HEAD' ? undefined : body);
-  };
-  const inside = (root: string, relative: string) => {
-    const file = path.resolve(root, '.' + relative);
-    return file === root || file.startsWith(root + path.sep) ? file : null;
-  };
+  const mounts = mountsFromEnv();
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', BASE);
     if (url.pathname.startsWith('/universe-api/')) {
@@ -110,21 +145,25 @@ function startServer(dist: string): Promise<http.Server> {
       request.pipe(upstream);
       return;
     }
-    if (url.pathname.startsWith('/corpus/')) {
-      const file = inside(
-        CORPUS,
-        decodeURIComponent(url.pathname.slice('/corpus'.length)),
-      );
-      if (!file || !existsSync(file) || !statSync(file).isFile()) {
-        response.statusCode = 404;
-        return response.end();
-      }
-      return serveFile(request, response, file);
-    }
-    const file = inside(dist, decodeURIComponent(url.pathname));
-    if (file && existsSync(file) && statSync(file).isFile())
-      return serveFile(request, response, file);
-    return serveFile(request, response, path.join(dist, 'index.html')); // SPA fallback
+    // /corpus and /results: the shared mount. Plain files are gzipped here as a
+    // production host would; `*.zst` is always sent as stored bytes.
+    handleMounts(mounts, request, response, { gzip: true })
+      .then(async (handled) => {
+        if (handled) return;
+        const asked = await resolveInside(dist, url.pathname);
+        const file = asked.ok
+          ? asked
+          : await resolveInside(dist, '/index.html'); // SPA fallback
+        if (!file.ok) {
+          response.statusCode = 404;
+          return response.end();
+        }
+        await sendFile(request, response, file.file, file.size, { gzip: true });
+      })
+      .catch(() => {
+        response.statusCode = 500;
+        response.end();
+      });
   });
   return new Promise((resolve) =>
     server.listen(PORT, '127.0.0.1', () => resolve(server)),
@@ -254,10 +293,21 @@ async function readLayers(page: Page) {
 /** Click chips until exactly ``wanted`` layers are on. */
 async function setLayers(page: Page, wanted: string[]) {
   for (const chip of await readLayers(page)) {
-    if (chip.on !== wanted.includes(chip.lens))
-      await page
-        .locator(`.lens-chip-wrap[data-lens="${chip.lens}"] button`)
-        .click();
+    if (chip.on === wanted.includes(chip.lens)) continue;
+    const button = page.locator(
+      `.lens-chip-wrap[data-lens="${chip.lens}"] button`,
+    );
+    await button.click();
+    // A toggle reads the layers of the render it was clicked in: let this one land
+    // before the next click (a heavy event re-renders slowly).
+    await page.waitForFunction(
+      ([lens, on]) =>
+        document
+          .querySelector(`.lens-chip-wrap[data-lens="${lens}"] button`)
+          ?.getAttribute('aria-pressed') === String(on),
+      [chip.lens, !chip.on] as const,
+      { timeout: 15_000 },
+    );
   }
   await page.waitForFunction(
     (names) =>
@@ -319,29 +369,27 @@ async function readout(page: Page) {
 const near = (a: number | null, b: number | null) =>
   a === null || b === null ? a === b : Math.abs(a - b) < 1e-9;
 
-/** The overview point at or before t, computed from overview.json alone. */
-function overviewExpected(
-  overview: Json,
-  books: Json[],
-  start: bigint,
-  t: number,
-) {
-  const bucket = Number(BigInt(overview.bucket_ns)) / 1e9;
-  const s0 = offset(overview.start_ns, start);
-  const e0 = offset(overview.end_ns, start);
-  let index = -1;
-  for (let i = 0; i < overview.buckets; i += 1) {
-    const low = s0 + i * bucket;
-    if ((low + Math.min(low + bucket, e0)) / 2 <= t) index = i;
+/** The grid point (overview or 1 s tiles, in time order) at or before t, from the grid documents alone. */
+function gridExpected(grids: Json[], books: Json[], start: bigint, t: number) {
+  let found: { grid: Json; index: number } | null = null;
+  for (const grid of grids) {
+    const bucket = Number(BigInt(grid.bucket_ns)) / 1e9;
+    const s0 = offset(grid.start_ns, start);
+    const e0 = offset(grid.end_ns, start);
+    for (let i = 0; i < grid.buckets; i += 1) {
+      const low = s0 + i * bucket;
+      if ((low + Math.min(low + bucket, e0)) / 2 <= t)
+        found = { grid, index: i };
+    }
   }
-  return overview.books.map((series: Json) => {
-    if (index < 0 || series.usable_ppm[index] === 0)
-      return { book: series.book, bid: null, ask: null };
-    const scale = books[series.book].price_scale;
+  return books.map((book: Json) => {
+    const series = found?.grid.books[book.book];
+    if (!found || series.usable_ppm[found.index] === 0)
+      return { book: book.book, bid: null, ask: null };
     return {
-      book: series.book,
-      bid: cents(series.bid.last[index], scale),
-      ask: cents(series.ask.last[index], scale),
+      book: book.book,
+      bid: cents(series.bid.last[found.index], book.price_scale),
+      ask: cents(series.ask.last[found.index], book.price_scale),
     };
   });
 }
@@ -458,18 +506,68 @@ async function corpusPage(
     'version shown',
     (await page.locator('.corpus-meta').innerText()).includes(version),
   );
+  const strip = await page.locator('.corpus-strip').innerText();
+  const withPage = events.events.filter((e: Json) => e.pack === 'ok').length;
   check(
     report,
-    'headline stats render',
-    (await page.locator('.stat').count()) === 5,
+    'corpus strip: inputs, events by state, events with a page, superseded',
+    strip.toLowerCase().includes('inputs') &&
+      strip.toLowerCase().includes('superseded') &&
+      (await page.getByTestId('events-with-page').innerText()) ===
+        String(withPage) &&
+      (await page.getByTestId('events-by-state').innerText()).startsWith(
+        String(events.events.length),
+      ),
+    { strip },
   );
   check(
     report,
-    'four histograms render',
-    (await page.locator('.histogram svg').count()) === 4,
+    'no summary statistics or histograms',
+    (await page.locator('.stat, .histogram').count()) === 0,
   );
-  await page.locator('button', { hasText: 'All durations' }).click();
-  await page.locator('button', { hasText: 'Deduplicated' }).click();
+  // Filters live in the URL: a shared link restores the filtered list.
+  const lensNames = (events.lenses as Json[])
+    .filter((l) => l.adapter === 'sdk_episodes')
+    .map((l) => l.lens as string);
+  const lens = lensNames.includes('cross') ? 'cross' : lensNames[0];
+  const game = events.events.find(
+    (e: Json) => typeof e.game === 'string',
+  )?.game;
+  const expectedRows = events.events.filter(
+    (e: Json) => (!game || e.game === game) && e[`${lens}_state`] === 'ok',
+  ).length;
+  const shared = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
+  });
+  watch(shared, report);
+  await shared.goto(`${BASE}/research?lens=${lens}&game=${game}&state=ok`);
+  await shared.waitForSelector('.research-table .row:not(.head)', {
+    timeout: 30_000,
+  });
+  const sharedRows = await shared
+    .locator('.research-table .row:not(.head)')
+    .count();
+  const selects = await shared.$$eval('.research-filters select', (nodes) =>
+    nodes.map((n) => (n as HTMLSelectElement).value),
+  );
+  check(
+    report,
+    '?lens=&game=&state= restores the filtered list',
+    sharedRows === expectedRows &&
+      selects.includes(lens) &&
+      selects.includes(String(game)) &&
+      selects.includes('ok'),
+    { sharedRows, expectedRows, selects },
+  );
+  await shared.locator('.research-filters select').nth(1).selectOption('');
+  check(
+    report,
+    'changing a filter updates the URL',
+    !new URL(shared.url()).searchParams.has('game') &&
+      new URL(shared.url()).searchParams.get('state') === 'ok',
+    { url: shared.url() },
+  );
+  await shared.close();
   await page.locator('input.wide').fill('no-such-event');
   const hidden = await page
     .locator('.research-filters .muted.small')
@@ -480,6 +578,11 @@ async function corpusPage(
     'filter reports hidden rows',
     hidden.includes(`${events.events.length} hidden`),
     { hidden },
+  );
+  check(
+    report,
+    'search is in the URL',
+    new URL(page.url()).searchParams.get('q') === 'no-such-event',
   );
   await page.locator('input.wide').fill('');
   await page.screenshot({
@@ -494,6 +597,72 @@ async function corpusPage(
   return report;
 }
 
+/** Select-time check of the probes panel against the chunk decoded independently. */
+async function probesCheck(
+  page: Page,
+  report: Report,
+  packDir: string,
+  lens: string,
+  label: string,
+  item: Json,
+) {
+  const what = `${lens}: ${label.toLowerCase()} episode probes`;
+  const ref = item.probes as Json;
+  if (ref.state !== 'ok' || !ref.chunk) {
+    const wanted = ref.state === 'ok' ? 'none' : 'unavailable';
+    await page.waitForSelector(`.probes-panel[data-state="${wanted}"]`, {
+      timeout: 15_000,
+    });
+    check(report, `${what}: panel says ${wanted}`, ref.count === 0);
+    return;
+  }
+  await page
+    .waitForSelector('.probes-panel[data-state="ready"]', { timeout: 30_000 })
+    .catch(() => null);
+  const state = await page.locator('.probes-panel').getAttribute('data-state');
+  const line = readZstLines(path.join(packDir, ref.chunk)).find(
+    (l) => l.id === item.id,
+  );
+  const expected: Json[] = line ? line.probes : [];
+  const rows = await page.$$eval('.probes-table tbody tr', (trs) =>
+    trs.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent)),
+  );
+  check(
+    report,
+    `${what}: chunk loaded, verified and shown`,
+    state === 'ready' &&
+      expected.length === ref.count &&
+      rows.length === ref.count &&
+      rows.every(
+        (row, i) =>
+          row[0] === expected[i].sizing &&
+          row[1] === String(expected[i].confirm_ms) &&
+          row[2] === String(expected[i].arrival_ms) &&
+          row[3] === expected[i].sequencing &&
+          row[4] === expected[i].status,
+      ),
+    { state, rows: rows.length, expected: expected.length, count: ref.count },
+  );
+  // The sizing filter narrows the table to that sizing's rows.
+  const sizings = [...new Set(expected.map((p) => p.sizing as string))];
+  if (sizings.length > 1) {
+    await page.getByLabel('Sizing filter').selectOption(sizings[0]);
+    const filtered = await page.locator('.probes-table tbody tr').count();
+    check(
+      report,
+      `${what}: sizing filter`,
+      filtered === expected.filter((p) => p.sizing === sizings[0]).length,
+      { filtered },
+    );
+    await page.getByLabel('Sizing filter').selectOption('');
+  }
+  check(
+    report,
+    `${what}: no chunk error`,
+    (await page.locator('.probes-error').count()) === 0,
+  );
+}
+
 async function eventPage(
   browser: Browser,
   version: string,
@@ -501,7 +670,8 @@ async function eventPage(
 ): Promise<Report> {
   const packDir = path.join(CORPUS, version, 'events', bundle);
   const pack = readJson(path.join(packDir, 'manifest.json'));
-  const overview = readJson(path.join(packDir, 'overview.json'));
+  const oracle = oracleFor(pack);
+  const overview = oracle.overview;
   const start = BigInt(pack.capture_start_ns);
   const report: Report = {
     page: `/research/events/${bundle}`,
@@ -514,42 +684,73 @@ async function eventPage(
   watch(page, report);
   const transfers: { url: string; encoded: number; decoded: number }[] = [];
   let firstPaintDone = false;
-  const rawResponses: { url: string; status: number }[] = [];
+  const transitionsResponses: { status: number; headers: Json }[] = [];
   page.on('response', (response) => {
-    if (response.url().includes('/tiles/raw/'))
-      rawResponses.push({ url: response.url(), status: response.status() });
+    if (response.url().endsWith(`/results/${pack.transitions.path}`))
+      transitionsResponses.push({
+        status: response.status(),
+        headers: response.headers(),
+      });
   });
   page.on('requestfinished', async (request) => {
-    if (firstPaintDone || !request.url().includes('/corpus/')) return;
+    if (firstPaintDone) return;
+    const url = decodeURIComponent(new URL(request.url()).pathname);
+    if (!url.startsWith('/corpus/') && !url.startsWith('/results/')) return;
     const sizes = await request.sizes().catch(() => null);
-    const name = decodeURIComponent(new URL(request.url()).pathname).split(
-      `/events/${bundle}/`,
-    )[1];
+    const name = url.split(`/events/${bundle}/`)[1];
     transfers.push({
-      url: request.url(),
+      url,
       encoded: sizes ? sizes.responseBodySize + sizes.responseHeadersSize : 0,
-      decoded: name ? (pack.files[name]?.byte_length ?? 0) : 0,
+      decoded: url.endsWith(pack.transitions.path)
+        ? pack.transitions.logical.byte_length
+        : name
+          ? (pack.files[name]?.logical.byte_length ?? 0)
+          : (sizes?.responseBodySize ?? 0),
     });
   });
 
-  // a) b) j): first paint.
+  // First chart: the overview is drawn once the transitions stream has verified.
+  const began = performance.now();
   await page.goto(`${BASE}/research/events/${bundle}`);
-  await page.waitForSelector('.research-chart canvas', { timeout: 30_000 });
+  await page.waitForSelector(
+    '.research-plot[data-series="verified"] .research-chart canvas',
+    { timeout: 60_000 },
+  );
+  const firstChartMs = Math.round(performance.now() - began);
   await page.waitForLoadState('networkidle');
   await sleep(300);
   firstPaintDone = true;
   const encoded = transfers.reduce((sum, t) => sum + t.encoded, 0);
   const decoded = transfers.reduce((sum, t) => sum + t.decoded, 0);
+  const transitionsTransfer = transfers.find((t) =>
+    t.url.endsWith(pack.transitions.path),
+  );
   report.firstPaint = {
+    firstChartMs,
     requests: transfers.length,
     transferBytes: encoded,
-    decodedPackBytes: decoded,
+    decodedBytes: decoded,
+    transitionsStoredBytes: pack.transitions.stored.byte_length,
+    transitionsTransferBytes: transitionsTransfer?.encoded ?? 0,
+    transitionsDecodedBytes: pack.transitions.logical.byte_length,
   };
   check(
     report,
-    'first paint under 3 MB transferred',
-    encoded < BUDGET_BYTES,
+    `time to first chart within ${FIRST_CHART_BUDGET_MS} ms`,
+    firstChartMs <= FIRST_CHART_BUDGET_MS,
     report.firstPaint,
+  );
+  check(
+    report,
+    'transitions fetched once with Content-Encoding: zstd, stored length, and verified',
+    transitionsResponses.length === 1 &&
+      transitionsResponses[0].status === 200 &&
+      transitionsResponses[0].headers['content-encoding'] === 'zstd' &&
+      transitionsResponses[0].headers['content-length'] ===
+        String(pack.transitions.stored.byte_length) &&
+      (await page.locator('.research-plot').getAttribute('data-series')) ===
+        'verified',
+    transitionsResponses,
   );
   check(report, 'no error state after load', await noErrorState(page));
   const ink = await canvasInk(page);
@@ -579,7 +780,7 @@ async function eventPage(
   const overlays: Record<string, Json[]> = Object.fromEntries(
     okNames.map((n) => [
       n,
-      readJson(path.join(packDir, 'overlays', `${n}.json`)).items as Json[],
+      readZst(path.join(packDir, 'overlays', `${n}.json.zst`)).items as Json[],
     ]),
   );
   const enabled = chips.filter((c) => !c.disabled).map((c) => c.lens);
@@ -616,8 +817,11 @@ async function eventPage(
   // Context labels: real title, market labels and the context's market status.
   if (pack.context === 'ok') {
     const heading = await page.locator('.research-heading h1').innerText();
-    const labels = await page.$$eval('.legend-entry .legend-label', (nodes) =>
-      nodes.map((n) => n.textContent ?? ''),
+    // A twin group shows its claim label once and its books by market id.
+    const labels = await page.$$eval(
+      '.legend-entry .legend-label, .legend-claim',
+      (nodes) =>
+        nodes.map((n) => (n.textContent ?? '').replace(/ · twins$/, '')),
     );
     check(
       report,
@@ -665,17 +869,28 @@ async function eventPage(
       (await page.locator('.notice').count()) === 1,
     );
 
-  // f) cursor readout against overview.json at a few times.
+  // f) cursor readout against the Node-module documents at a few times. The full
+  // view's tier follows its span (above 2 h the overview, to 10 min the 1 s tiles),
+  // so the page is compared with the documents of the tier it is drawing.
   const end = offset(pack.capture_end_ns, start);
+  const fullTier = end > 7200 ? 'overview' : end > 600 ? '1s' : 'raw';
+  await page.waitForSelector(`.research-chart[data-tier="${fullTier}"]`, {
+    timeout: 15_000,
+  });
+  const fullGrids = (kind: '1s' | 'raw') =>
+    oracle.minutes.map((minute) => oracle.tile(kind, minute));
+  const fullDocs =
+    fullTier === 'overview' ? [overview] : fullGrids(fullTier as '1s' | 'raw');
   for (const fraction of [0.1, 0.5, 0.9]) {
     const t = await setCursor(page, end * fraction);
-    const result = compareReadout(
-      await readout(page),
-      overviewExpected(overview, pack.books, start, t),
-    );
+    const expected =
+      fullTier === 'raw'
+        ? rawExpected(fullDocs, pack.books, pack.scopes, start, t)
+        : gridExpected(fullDocs, pack.books, start, t);
+    const result = compareReadout(await readout(page), expected);
     check(
       report,
-      `overview readout at ${(fraction * 100).toFixed(0)}%`,
+      `${fullTier} readout at ${(fraction * 100).toFixed(0)}% (Node module oracle)`,
       result.rows === pack.books.length && result.wrong.length === 0,
       result,
     );
@@ -697,12 +912,20 @@ async function eventPage(
       continue;
     }
     await page.waitForSelector('.episode-nav', { timeout: 15_000 });
+    check(
+      report,
+      `${name}: overlay loaded, every episode listed`,
+      (await listedEpisodes(page)).length === items.length &&
+        (await noErrorState(page)),
+      { listed: (await listedEpisodes(page)).length, items: items.length },
+    );
     for (const [label, item] of [
       ['First', items[0]],
       ['Last', items[items.length - 1]],
     ] as const) {
       await page.locator('.episode-nav button', { hasText: label }).click();
       await page.waitForSelector('dl.episode');
+      await probesCheck(page, report, packDir, name, label, item);
       const text = await page.locator('dl.episode').innerText();
       const missing = item.metrics
         .filter((m: Json) => !text.includes(`${m.value} ${m.unit}`))
@@ -734,19 +957,18 @@ async function eventPage(
       const stepped = await page
         .locator('.research-chart')
         .getAttribute('data-stepped');
-      const raw = rawResponses.filter((r) => r.status === 200);
       check(
         report,
         `${name}: zoom under 10 min uses raw tiles drawn as steps`,
-        tier === 'raw' && stepped === 'true' && raw.length > 0,
-        { tier, stepped, rawTiles: raw.length },
+        tier === 'raw' && stepped === 'true',
+        { tier, stepped },
       );
       check(
         report,
         `${name}: raw tiles verified (no error state)`,
         await noErrorState(page),
       );
-      const tileNames: string[] = pack.tiles.raw;
+      const tileNames: string[] = oracle.minutes.map(String);
       const t = await cursorValue(page);
       const span =
         Number(BigInt(target.end_ns) - BigInt(target.start_ns)) / 1e9;
@@ -755,16 +977,14 @@ async function eventPage(
       const needed = tileNames.filter(
         (n) => Number(n) * 60 < view[1] && view[0] < Number(n) * 60 + 600,
       );
-      const docs = needed.map((n) =>
-        readJson(path.join(packDir, 'tiles', 'raw', `${n}.json`)),
-      );
+      const docs = needed.map((n) => oracle.tile('raw', Number(n)));
       const result = compareReadout(
         await readout(page),
         rawExpected(docs, pack.books, pack.scopes, start, t),
       );
       check(
         report,
-        `${name}: raw readout at the episode start`,
+        `${name}: raw readout at the episode start (Node module oracle)`,
         result.wrong.length === 0,
         result,
       );
@@ -777,10 +997,17 @@ async function eventPage(
         zoomShot = true;
       }
       await page.locator('button', { hasText: 'Reset zoom' }).click();
-      await page.waitForSelector('.research-chart[data-tier="overview"]', {
-        timeout: 10_000,
+      // The full view picks its tier by span (spec: above 2 h the overview, from
+      // 2 h to 10 min the 1 s tiles, at most 10 min raw), so a shorter event is
+      // back on 1 s tiles, not the overview.
+      await page.waitForSelector(`.research-chart[data-tier="${fullTier}"]`, {
+        timeout: 15_000,
       });
-      check(report, `${name}: zoom back out to the overview`, true);
+      check(
+        report,
+        `${name}: zoom back out to the full view (${fullTier})`,
+        await noErrorState(page),
+      );
     }
   }
 
@@ -1017,6 +1244,21 @@ async function main() {
     );
     process.exit(2);
   }
+  if (!RESULTS || !existsSync(RESULTS)) {
+    console.error(
+      'Set RESEARCH_RESULTS_DIR to the --results-root the corpus was built with.',
+    );
+    process.exit(2);
+  }
+  if (
+    !existsSync(
+      path.join(UI, 'wasm/research-series/pkg-node/research_series.js'),
+    ) ||
+    !existsSync(path.join(UI, 'wasm/research-series/pkg/research_series.js'))
+  ) {
+    console.error('Run `yarn build:wasm` first (yarn e2e:research does).');
+    process.exit(2);
+  }
   mkdirSync(OUTPUT, { recursive: true });
   const pointer = readJson(path.join(CORPUS, 'current.json'));
   const manifestBytes = readFileSync(path.join(CORPUS, pointer.manifest_key));
@@ -1034,6 +1276,7 @@ async function main() {
   const dist = mkdtempSync(path.join(tmpdir(), 'research-dist-'));
   process.env.VITE_UNIVERSE_API_BASE_URL = `${BASE}/universe-api`;
   process.env.VITE_CORPUS_BASE_URL = '/corpus';
+  process.env.VITE_RESULTS_BASE_URL = '/results';
   process.env.VITE_REPLAY_SIWE_DOMAIN = `localhost:${PORT}`;
   process.env.VITE_REPLAY_SIWE_URI = `${BASE}/`;
   process.env.VITE_REPLAY_SIWE_STATEMENT = 'Sign in to Prediction Indexer.';
@@ -1074,20 +1317,25 @@ async function main() {
     const bad = report.checks.filter((c) => !c.pass);
     failed += bad.length;
     console.log(
-      `${bad.length ? 'FAIL' : 'ok  '} ${report.page} · ${report.checks.length - bad.length}/${report.checks.length} checks${report.firstPaint ? ` · first paint ${JSON.stringify(report.firstPaint)}` : ''}`,
+      `${bad.length ? 'FAIL' : 'ok  '} ${report.page} · ${report.checks.length - bad.length}/${report.checks.length} checks${report.firstPaint ? ` · first chart ${(report.firstPaint as Json).firstChartMs} ms` : ''}`,
     );
   }
-  const largest = reports
-    .filter((r) => r.firstPaint)
-    .sort(
+  const timed = reports.filter((r) => r.firstPaint);
+  if (timed.length) {
+    const first = (r: Report) => (r.firstPaint as Json).firstChartMs as number;
+    const slowest = [...timed].sort((a, b) => first(b) - first(a))[0];
+    const biggest = [...timed].sort(
       (a, b) =>
-        (b.firstPaint as Json).transferBytes -
-        (a.firstPaint as Json).transferBytes,
+        (b.firstPaint as Json).transitionsDecodedBytes -
+        (a.firstPaint as Json).transitionsDecodedBytes,
     )[0];
-  if (largest)
     console.log(
-      `largest first paint: ${largest.page} ${JSON.stringify(largest.firstPaint)}`,
+      `events ${timed.length} · max time to first chart ${first(slowest)} ms (${slowest.page}, budget ${FIRST_CHART_BUDGET_MS} ms)`,
     );
+    console.log(
+      `largest transitions: ${biggest.page} ${JSON.stringify(biggest.firstPaint)}`,
+    );
+  }
   console.log(failed ? `${failed} checks FAILED` : 'ALL CHECKS PASSED');
   process.exit(failed ? 1 : 0);
 }

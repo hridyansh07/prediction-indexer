@@ -1,0 +1,47 @@
+{
+ "books": [
+  {
+   "instrument": "fixture:0",
+   "orientation": "outcome"
+  },
+  {
+   "instrument": "fixture:1",
+   "orientation": "outcome"
+  },
+  {
+   "instrument": "fixture:2",
+   "orientation": "outcome"
+  },
+  {
+   "instrument": "fixture:3",
+   "orientation": "outcome"
+  },
+  {
+   "instrument": "fixture:4",
+   "orientation": "outcome"
+  }
+ ],
+ "identity": {
+  "byte_length": 4396,
+  "records": 29,
+  "sha256": "89944050de3c4a7685e53385a6b47b190761a80f3d7e2bd49b5cde6863fb24e4"
+ },
+ "scopes": [
+  {
+   "end_ns": "1800000050123456789",
+   "start_ns": "1800000000123456789"
+  },
+  {
+   "end_ns": "1800000290123456789",
+   "start_ns": "1800000200123456789"
+  },
+  {
+   "end_ns": "1800000310623456789",
+   "start_ns": "1800000290123456789"
+  }
+ ],
+ "series_config": {
+  "max_buckets": 7,
+  "tile_minutes": 1
+ }
+}

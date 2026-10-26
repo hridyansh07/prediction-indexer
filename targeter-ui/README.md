@@ -76,8 +76,8 @@ their drawer closes.
 - `/replay/new` — authenticated desktop Replay request workflow
 - `/replay/admin` — admin-only allowlist management
 - `/replay/jobs/:jobId/output` — reserved Coming soon route
-- `/research` — corpus view: lens statistics from `summary.json`, events from `events.json`
-- `/research/events/:bundleId` — event terminal over one research pack
+- `/research` — corpus view: a corpus strip and the events table from `events.json`; filters in the URL (`?lens=cross&game=dota_2&state=ok&q=text`)
+- `/research/events/:bundleId` — event terminal: chart, lens layers, episodes and a probes table
 
 Replay production paths use Universe directly. URL fixture controls remain for
 design regression coverage: `?auth=entry`, `?auth=expired`, list
@@ -87,33 +87,56 @@ real sign-in entry route, these controls are disabled unless the explicit
 test-only `VITE_REPLAY_FIXTURES=true` build flag is present. Never set that flag
 in a production or Vercel environment.
 
-The research pages read static files built by `python -m replay.research build`
-([spec](../docs/specs/RESEARCH_SITE_V1.md)) from `VITE_CORPUS_BASE_URL`: they load
-`current.json`, then check every file's byte length and SHA-256 against its
-manifest before showing it. Nothing is computed in the browser beyond reshaping
-for display. For local work, serve a build output from the dev server:
+The research pages read a `python -m replay.research build` output
+([spec](../docs/specs/RESEARCH_EVENT_SHOWCASE_V1.md); pack_version 2 only). They
+load `current.json`, then the corpus manifest, then each event manifest and file,
+and check every byte against its manifest before showing it. Files ending in
+`.zst` are sent as stored bytes with `Content-Encoding: zstd` and decoded by the
+browser (Chrome 123+, Firefox 126+, Safari 26.3+), so they are checked against
+their **logical** identity (SHA-256, length, LF count). Prices are not in the
+build: a Web Worker streams the event's committed `transitions.ndjson.zst` from
+`/results` through the Rust WASM module (`wasm/research-series`), which verifies
+its identity and builds the overview and the 1 s / raw tiles. A failed check shows
+an error for that file and draws nothing. Selecting an episode fetches its probe
+chunk for the probes table. Nothing economic is computed in the browser.
+
+Needs `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` 0.2.129.
+`yarn build` and `yarn build:client` run `yarn build:wasm` first (`pkg/` for the
+worker, `pkg-node/` for the e2e). Hosts that only run `build:client` (Vercel)
+therefore need a Rust toolchain.
+
+Local work: `RESEARCH_CORPUS_DIR` (the build output) is served read-only at
+`/corpus` and `RESEARCH_RESULTS_DIR` (the corpus results root, the build's
+`--results-root`) at `/results` by `research-serve.ts`, which the Vite dev server
+and the e2e share. GET/HEAD only; paths stay inside the root, are regular files and
+have no symlink in any component.
 
 ```bash
-RESEARCH_CORPUS_DIR=../.bench/research/out yarn workspace prediction-indexer-targeter-ui vite
+RESEARCH_CORPUS_DIR=../.bench/research/out RESEARCH_RESULTS_DIR=<results root> \
+  yarn workspace prediction-indexer-targeter-ui vite
 ```
 
-`VITE_CORPUS_BASE_URL` defaults to `/corpus` in development, which that variable
-serves read-only. The research routes are lazy-loaded. The Parquet tables in a
-build are for offline analysis; the site does not read them.
+`VITE_CORPUS_BASE_URL` and `VITE_RESULTS_BASE_URL` default to `/corpus` and
+`/results` in development. The research routes are lazy-loaded.
 
-An opt-in end-to-end test drives the production build in the system Chrome
+An opt-in end-to-end test builds the client and drives it in the system Chrome
 (playwright-core, no browser download) against a real research build and a local
-fixture Universe; it is not part of `yarn test`:
+fixture Universe; it is not part of `yarn test`. It needs the `zstd` CLI:
 
 ```bash
-RESEARCH_CORPUS_DIR=../.bench/research/out yarn workspace prediction-indexer-targeter-ui e2e:research
+RESEARCH_CORPUS_DIR=../.bench/research/out RESEARCH_RESULTS_DIR=<results root> \
+  yarn workspace prediction-indexer-targeter-ui e2e:research
 ```
 
-It checks every event page (console and request errors, a drawn chart, the
-legend, lens states, first and last episodes per lens, raw-tile zoom, cursor
-readouts against the JSON files, playback, 390 px layout and the 3 MB first-paint
-budget) and the existing routes, and writes screenshots and `report.json` to
-`E2E_OUTPUT` (default: a temporary directory).
+For every event it checks that the transitions request carried
+`Content-Encoding: zstd` and verified, the chart is drawn within 3 s, every ok lens
+layer loads, the first and last episode per lens select and load their probe chunk,
+and there are no console or request errors; plus the cursor readouts, raw-tile
+zoom, playback, 390 px layout and the existing routes. Readouts are compared with
+documents from the Node build of the same WASM module fed the decoded file: an
+independent run of the module, not a Python oracle. Screenshots and `report.json`
+go to `E2E_OUTPUT` (default: a temporary directory); the summary reports the max
+time to first chart and the largest transitions' stored and decoded bytes.
 
 Legacy Event Universe and operations paths redirect to the corresponding new
 routes.

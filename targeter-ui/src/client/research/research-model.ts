@@ -6,6 +6,17 @@ export interface Identity {
   byte_length: number;
 }
 
+/** What the browser receives for a `.zst` file: decoded bytes, with a record (LF) count. */
+export interface LogicalIdentity extends Identity {
+  records: number;
+}
+
+/** A pack file's manifest row: the decoded bytes the browser sees, and the stored frame. */
+export interface FileIdentity {
+  logical: LogicalIdentity;
+  stored: Identity;
+}
+
 export interface CurrentPointer {
   version: string;
   manifest_key: string;
@@ -23,6 +34,8 @@ export interface CorpusManifest {
     key_prefix: string;
     corpus_key: string | null;
     by: string;
+    // Absent when a commit was superseded by a later commit (inputs.discover).
+    state?: 'superseded_uncommitted' | 'superseded_failed';
   }[];
   events: Record<string, Identity & { pack: string }>;
   files: Record<string, Identity>;
@@ -62,6 +75,9 @@ export interface PackScope {
   scheduled_start_ns: string | null;
 }
 
+/** The only pack layout this reader accepts (RESEARCH_EVENT_SHOWCASE_V1 §3.2). */
+export const PACK_VERSION = 2;
+
 export interface PackManifest {
   pack_version: number;
   event_id: string | null;
@@ -82,9 +98,10 @@ export interface PackManifest {
     file: string;
   };
   provenance: Record<string, string | boolean | null>;
-  overview: { bucket_ns: string; buckets: number };
-  tiles: { '1s': string[]; raw: string[] };
-  files: Record<string, Identity>;
+  /** The committed transitions file: path under the results root, logical and stored identities. */
+  transitions: { path: string; logical: LogicalIdentity; stored: Identity };
+  series_config: { max_buckets: number; tile_minutes: number };
+  files: Record<string, FileIdentity>;
 }
 
 export type Quote = [string, string] | null;
@@ -194,6 +211,14 @@ export interface Metric {
   unit: string;
 }
 
+export interface ProbeRef {
+  state: 'ok' | 'unavailable';
+  reason: string | null;
+  count: number;
+  /** Pack-relative path of the chunk file holding this item's probes; null when it has none. */
+  chunk: string | null;
+}
+
 export interface IntervalItem {
   id: string;
   start_ns: string;
@@ -203,6 +228,7 @@ export interface IntervalItem {
   censored: boolean;
   end_reason: string;
   metrics: Metric[];
+  probes: ProbeRef;
   detail: Record<string, unknown>;
 }
 
@@ -227,6 +253,18 @@ export function resolveCorpusBase(
   dev: boolean,
 ): string {
   return (configured || (dev ? '/corpus' : '')).replace(/\/+$/, '');
+}
+
+/**
+ * The research results base (where the committed transitions files are served). An
+ * unset or empty VITE_RESULTS_BASE_URL means /results in development and "not
+ * configured" in production.
+ */
+export function resolveResultsBase(
+  configured: string | undefined,
+  dev: boolean,
+): string {
+  return (configured || (dev ? '/results' : '')).replace(/\/+$/, '');
 }
 
 // ---------------------------------------------------------------- identity
@@ -258,6 +296,80 @@ export async function verifyIdentity(
       `${label}: SHA-256 ${digest.slice(0, 12)}… does not match the manifest`,
     );
   }
+}
+
+/**
+ * Throws unless the decoded ``bytes`` match a `.zst` file's logical identity: length,
+ * SHA-256 and record count (the number of LF bytes).
+ */
+export async function verifyLogical(
+  bytes: Uint8Array,
+  expected: LogicalIdentity,
+  label: string,
+): Promise<void> {
+  await verifyIdentity(bytes, expected, label);
+  let lines = 0;
+  for (let i = bytes.indexOf(10); i >= 0; i = bytes.indexOf(10, i + 1))
+    lines += 1;
+  if (lines !== expected.records)
+    throw new IdentityError(
+      `${label}: ${lines} records, manifest says ${expected.records}`,
+    );
+}
+
+export class PackVersionError extends Error {}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isHex = (value: unknown) =>
+  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const isCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+function validIdentity(value: unknown, records: boolean): boolean {
+  return (
+    isRecord(value) &&
+    isHex(value.sha256) &&
+    isCount(value.byte_length) &&
+    (!records || isCount(value.records))
+  );
+}
+
+/** Strict pack_version 2 reader: an older or malformed pack is an error, never guessed at. */
+export function parsePackManifest(raw: unknown): PackManifest {
+  if (!isRecord(raw))
+    throw new PackVersionError('pack manifest is not an object');
+  if (raw.pack_version !== PACK_VERSION)
+    throw new PackVersionError(
+      `pack_version ${String(raw.pack_version)} is not supported (this site reads ${PACK_VERSION}); rebuild the corpus`,
+    );
+  const transitions = raw.transitions;
+  if (
+    !isRecord(transitions) ||
+    typeof transitions.path !== 'string' ||
+    !validIdentity(transitions.logical, true) ||
+    !validIdentity(transitions.stored, false)
+  )
+    throw new PackVersionError('pack manifest has no valid transitions entry');
+  const config = raw.series_config;
+  if (
+    !isRecord(config) ||
+    !isCount(config.max_buckets) ||
+    !isCount(config.tile_minutes) ||
+    config.tile_minutes === 0
+  )
+    throw new PackVersionError('pack manifest has no valid series_config');
+  if (!isRecord(raw.files))
+    throw new PackVersionError('pack manifest has no files');
+  for (const [name, entry] of Object.entries(raw.files)) {
+    if (
+      !isRecord(entry) ||
+      !validIdentity(entry.logical, true) ||
+      !validIdentity(entry.stored, false)
+    )
+      throw new PackVersionError(`pack file ${name} has no valid identities`);
+  }
+  return raw as unknown as PackManifest;
 }
 
 // ---------------------------------------------------------------- time
@@ -319,6 +431,32 @@ export function tilesInRange(
     const start = Number(name) * 60;
     return start < x1 && x0 < start + length;
   });
+}
+
+export interface TilePlan {
+  tier: Tier;
+  /** The tile family to request; null for the overview, which needs no tile. */
+  kind: '1s' | 'raw' | null;
+  /** Tile start minutes (as strings, the tile names) overlapping the view. */
+  names: string[];
+}
+
+/**
+ * Which series data a view needs: the tier by visible span, and for a tile tier the
+ * tiles (among those the module built) overlapping the view.
+ */
+export function planTiles(
+  view: [number, number],
+  tileMinutes: number,
+  available: number[],
+): TilePlan {
+  const tier = chooseTier(view[1] - view[0]);
+  if (tier === 'overview') return { tier, kind: null, names: [] };
+  return {
+    tier,
+    kind: tier,
+    names: tilesInRange(view[0], view[1], tileMinutes, available.map(String)),
+  };
 }
 
 // ---------------------------------------------------------------- chart data
@@ -791,47 +929,6 @@ export function nextMoment(
 
 // ---------------------------------------------------------------- corpus index
 
-export interface HistogramSpec {
-  edges: number[];
-  counts: number[];
-}
-
-export interface LensStats {
-  events: number;
-  episodes: number;
-  dedup_episodes: number;
-  events_with_one: number;
-  share_with_one: number | null;
-  per_event_mean: number | null;
-  per_event_median: number | null;
-  dedup_per_event_mean: number | null;
-  dedup_per_event_median: number | null;
-  net_total: number;
-  net_max: number | null;
-  histograms: Record<
-    'per_event' | 'duration_ms' | 'net' | 'quantity',
-    HistogramSpec
-  >;
-}
-
-export interface LensSummary {
-  label: string;
-  adapter: string;
-  states: Record<LensStateName, number>;
-  headline_kind?: string;
-  value_unit?: string;
-  all?: LensStats;
-  min_100ms?: LensStats;
-}
-
-export interface CorpusSummary {
-  summary_version: number;
-  min_duration_ms: number;
-  events: Record<string, number>;
-  packs: number;
-  lenses: Record<string, LensSummary>;
-}
-
 export type EventRow = {
   bundle_id: string;
   event_id: string | null;
@@ -905,4 +1002,98 @@ export function sortEvents(
       return (desc ? -order : order) || a.index - b.index;
     })
     .map((entry) => entry.row);
+}
+
+// ---------------------------------------------------------------- corpus view URL and strip
+
+export const LENS_STATES: LensStateName[] = [
+  'ok',
+  'failed',
+  'excluded',
+  'not_run',
+];
+
+export interface CorpusFilters {
+  /** The lens whose columns and state filter apply. */
+  lens: string;
+  game: string | null;
+  state: LensStateName | null;
+  query: string;
+}
+
+/**
+ * The events-table filters from the URL (`?lens=cross&game=dota_2&state=ok&q=text`).
+ * An unknown lens falls back to ``cross`` if the index has it, else its first lens;
+ * an unknown state is ignored.
+ */
+export function parseCorpusFilters(
+  params: URLSearchParams,
+  lenses: string[],
+): CorpusFilters {
+  const asked = params.get('lens');
+  const lens =
+    asked !== null && lenses.includes(asked)
+      ? asked
+      : lenses.includes('cross')
+        ? 'cross'
+        : (lenses[0] ?? '');
+  const state = params.get('state');
+  return {
+    lens,
+    game: params.get('game') || null,
+    state: LENS_STATES.includes(state as LensStateName)
+      ? (state as LensStateName)
+      : null,
+    query: params.get('q') ?? '',
+  };
+}
+
+/** ``params`` with the filters written; empty filters are removed, unrelated params kept. */
+export function withCorpusFilters(
+  params: URLSearchParams,
+  filters: CorpusFilters,
+): URLSearchParams {
+  const next = new URLSearchParams(params);
+  const put = (key: string, value: string | null) =>
+    value ? next.set(key, value) : next.delete(key);
+  put('lens', filters.lens);
+  put('game', filters.game);
+  put('state', filters.state);
+  put('q', filters.query);
+  return next;
+}
+
+export interface CorpusStrip {
+  version: string;
+  inputs: { keyPrefix: string; bundles: number }[];
+  events: number;
+  eventsByState: [string, number][];
+  withPage: number;
+  supersededByState: [string, number][];
+}
+
+const tally = (values: string[]): [string, number][] => {
+  const counts = new Map<string, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+};
+
+/** The corpus strip: version, inputs, events by state, events with a page, superseded results by state. */
+export function corpusStrip(
+  manifest: CorpusManifest,
+  rows: Pick<EventRow, 'state' | 'pack'>[],
+): CorpusStrip {
+  return {
+    version: manifest.version,
+    inputs: manifest.inputs.map((i) => ({
+      keyPrefix: i.key_prefix,
+      bundles: i.bundles,
+    })),
+    events: rows.length,
+    eventsByState: tally(rows.map((r) => r.state)),
+    withPage: rows.filter((r) => r.pack === 'ok').length,
+    supersededByState: tally(
+      manifest.superseded.map((s) => s.state ?? 'superseded'),
+    ),
+  };
 }

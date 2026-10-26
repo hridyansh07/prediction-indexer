@@ -9,26 +9,135 @@ import tempfile
 from pathlib import Path
 
 from replay.economic_sdk.availability_reader import book_id
+from encoder import encode_stream
 from replay.research import game, metadata, overlays, realism, series, tables
 from replay.research.inputs import discover
 from replay.research.files import Files
 from replay.research.jsonio import (ResearchError, dumps, file_identity, fsync_directory, identity, read_json,
                                     require, write_bytes)
 
-PACK_VERSION = 1
+PACK_VERSION = 2
 CORPUS_MANIFEST_VERSION = 1
+CHUNK_ITEMS = 64        # overlay items per probe chunk (spec §3.2)
+TRANSITIONS = "transitions.ndjson.zst"
+
+
+class _Reader:
+    """A file-like ``read(size)`` over an iterable of ``bytes``, so the shared encoder streams it."""
+
+    def __init__(self, pieces):
+        self.pieces, self.buffer = iter(pieces), b""
+
+    def read(self, size):
+        parts, held = [self.buffer], len(self.buffer)
+        for piece in self.pieces:
+            parts.append(piece)
+            held += len(piece)
+            if held >= size:
+                break
+        data = b"".join(parts)
+        self.buffer = data[size:]
+        return data[:size]
+
+
+def canonical_pieces(value, depth=2):
+    """``dumps(value)`` as UTF-8 pieces. The top two container levels stream; deeper values encode whole."""
+    if depth and type(value) is dict:
+        yield b"{"
+        for index, key in enumerate(sorted(value)):
+            yield (b"," if index else b"") + dumps(key)[:-1] + b":"
+            yield from canonical_pieces(value[key], depth - 1)
+        yield b"}"
+    elif depth and type(value) is list:
+        yield b"["
+        for index, element in enumerate(value):
+            if index:
+                yield b","
+            yield from canonical_pieces(element, depth - 1)
+        yield b"]"
+    else:
+        yield dumps(value)[:-1]
+
+
+def document_pieces(document):
+    yield from canonical_pieces(document)
+    yield b"\n"
 
 
 class Pack:
-    """Writes one event's files and records their identities for its manifest."""
+    """Writes one event's compressed files and records their identities for its manifest."""
 
     def __init__(self, root):
         self.root, self.files = Path(root), {}
 
-    def put(self, relative, document):
-        data = dumps(document)
-        self.files[relative] = write_bytes(self.root / relative, data)
-        return data
+    def put(self, relative, pieces):
+        """Stream ``pieces`` through the shared encoder into ``relative + '.zst'``; one frame, fsynced."""
+        name = relative + ".zst"
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as handle:
+            result = encode_stream(_Reader(pieces), handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.files[name] = {"logical": {"sha256": result.logical.sha256, "byte_length": result.logical.byte_length,
+                                        "records": result.logical.line_count},
+                            "stored": result.stored.as_record()}
+        return name
+
+    def put_document(self, relative, document):
+        return self.put(relative, document_pieces(document))
+
+    def put_lines(self, relative, rows):
+        return self.put(relative, (dumps(row) for row in rows))
+
+
+def require_inside(results_root, key_dirs):
+    """Every key directory must resolve strictly inside the results root."""
+    root = Path(results_root).resolve()
+    for key_dir in key_dirs:
+        resolved = Path(key_dir).resolve()
+        require(resolved != root and root in resolved.parents,
+                f"key directory {key_dir} is outside the results root {results_root}")
+    return root
+
+
+def split_probes(pack, lens, overlay):
+    """Move each item's probe rows into 64-item chunk files and leave a ``probes`` summary on the item."""
+    items = overlay["items"]
+    for first in range(0, len(items), CHUNK_ITEMS):
+        carriers, lines = [], []
+        for item in items[first:first + CHUNK_ITEMS]:
+            probes = item["detail"]["probes"]
+            rows = probes.pop("items")
+            item["probes"] = {"state": probes["state"], "reason": probes["reason"], "count": len(rows),
+                              "chunk": None}
+            if rows:
+                carriers.append(item)
+                lines.append({"id": item["id"], "probes": rows})
+        if lines:
+            chunk = pack.put_lines(f"probes/{lens}/{first // CHUNK_ITEMS}.ndjson", lines)
+            for item in carriers:
+                item["probes"]["chunk"] = chunk
+
+
+def transitions_reference(event, profile, results_root):
+    """The committed transitions file, relative to the results root, with the profile manifest's identities.
+
+    The stored identity must equal the file's row in the bundle's corpus receipt.
+    """
+    files = Files(profile)
+    entry = files.entry("transitions.ndjson")
+    require(entry is not None and TRANSITIONS in files.manifest["files"],
+            f"profile has no committed {TRANSITIONS}")
+    path = Path(profile).resolve() / TRANSITIONS
+    inside = path.relative_to(event.root.resolve()).as_posix()
+    rows = [row for row in event.receipt["files"] if row["path"] == inside]
+    require(len(rows) == 1, f"corpus receipt has no single row for {inside}")
+    stored = entry["stored"]
+    require(stored == {"sha256": rows[0]["sha256"], "byte_length": rows[0]["byte_length"]},
+            f"{inside}: profile manifest stored identity differs from the corpus receipt")
+    return {"path": path.relative_to(Path(results_root).resolve()).as_posix(),
+            "logical": entry["logical"], "stored": stored}
 
 
 def availability_document(output, books):
@@ -49,7 +158,7 @@ def availability_document(output, books):
             "books": [{"book": book, "intervals": intervals[book]} for book in sorted(intervals)]}
 
 
-def build_pack(event, root, config, game_state_root):
+def build_pack(event, root, config, game_state_root, results_root):
     """Write the pack; return ``(manifest bytes, lens episode rows, header facts)``."""
     pack = Pack(root)
     profile = event.output("profile")
@@ -58,63 +167,49 @@ def build_pack(event, root, config, game_state_root):
     header = metadata.event_header(event.bundle_id, event.context)
     scopes = metadata.scope_rows(transition_scopes)
     capture_start, capture_end = int(scopes[0]["start_ns"]), int(scopes[-1]["end_ns"])
+    transitions = transitions_reference(event, profile, results_root)
 
-    tiles_written = []
-
-    def write_tile(kind, minute, document):
-        tiles_written.append((kind, minute))
-        pack.put(f"tiles/{kind}/{minute}.json", document)
-
-    overview, tiles = series.build_series(
-        series.transitions_rows(profile), books=transition_books, scopes=transition_scopes,
-        max_buckets=config["overview_max_buckets"], tile_minutes=config["tile_minutes"], write_tile=write_tile)
-    pack.put("overview.json", overview)
-    pack.put("availability.json", availability_document(profile, books))
+    pack.put_document("availability.json", availability_document(profile, books))
     document, how = game.prepared_document(event, game_state_root)
     game_json = game.game_json(document, how, config["game_time_windows"], config["game_time_windows_status"])
-    pack.put("game.json", game_json)
+    pack.put_document("game.json", game_json)
 
-    volatility = realism.volatility_document(profile, event.bundle_id, header["event_id"], header["game"], books)
-    pack.put("volatility.json", volatility)
-    lenses, rows, probes, evidence = {}, [], [], []
-    evidence.append({"bundle_id": event.bundle_id, "lens": "profile", "kind": "volatility",
-                     "state": volatility["state"], "reason": volatility["reason"]})
+    lenses, rows = {}, []
+    event_budget = realism.ProbeBudget()    # the retained-probe bound also covers the sum of this event's lenses
     for name, lens in config["lenses"].items():
         state = {k: v for k, v in event.lenses[name].items() if k != "output"}
         if state["state"] == "ok" and lens["adapter"] == "sdk_episodes":
-            overlay = overlays.episode_intervals(event.output(name), name, lens, transition_books)
-            pack.put(f"overlays/{name}.json", overlay)
-            state["overlay"] = f"overlays/{name}.json"
-            state["episodes"] = len(overlay["items"])
+            overlay = overlays.episode_intervals(event.output(name), name, lens, transition_books,
+                                                 event_budget=event_budget)
             rows += tables.episode_rows(event.bundle_id, name, overlay["items"], books=books,
                                         capture_end_ns=capture_end, game=header["game"])
-            probes += realism.probe_rows(event.bundle_id, header["event_id"], name, overlay["items"], books,
-                                         header["game"], volatility["pairs"])
-            evidence.append({"bundle_id": event.bundle_id, "lens": name, "kind": "probes",
-                             **overlay["probes"]})
+            state["episodes"] = len(overlay["items"])
+            split_probes(pack, name, overlay)
+            state["overlay"] = pack.put_document(f"overlays/{name}.json", overlay)
+            del overlay
         lenses[name] = state
 
     manifest = {
         "pack_version": PACK_VERSION, **header, "bundle_id": event.bundle_id, "context": event.context_state,
         "capture_start_ns": str(capture_start), "capture_end_ns": str(capture_end), "scopes": scopes,
         "books": books, "lenses": lenses, "unmapped_groups": event.unmapped_groups,
-        "game_state": {"state": game_json["state"], "reason": game_json["reason"], "file": "game.json",
+        "game_state": {"state": game_json["state"], "reason": game_json["reason"], "file": "game.json.zst",
                        "windows": config["game_time_windows_status"]},
         "provenance": {"corpus_key": event.corpus_key, "corpus_receipt_sha256": event.receipt_sha256,
                        "attempt": event.attempt, "snapshot_sha256": event.result["context"]["snapshot_sha256"],
                        "source_commit": event.result["image"].get("source_commit"),
                        "source_dirty": event.result["image"].get("source_dirty"),
                        "bench_status": event.result["status"]},
-        "overview": {"bucket_ns": overview["bucket_ns"], "buckets": overview["buckets"]},
-        "execution_realism": {"volatility": volatility["state"]},
-        "tiles": tiles, "files": dict(sorted(pack.files.items())),
+        "transitions": transitions,
+        "series_config": {"max_buckets": config["overview_max_buckets"], "tile_minutes": config["tile_minutes"]},
+        "files": dict(sorted(pack.files.items())),
     }
     data = dumps(manifest)
     write_bytes(Path(root) / "manifest.json", data)
     facts = {"capture_start_ns": capture_start, "duration_s": (capture_end - capture_start) / 1e9,
              "venues": sorted({b["venue"] for b in books}), "book_count": len(books),
              "scope_count": len(scopes), "game_state": game_json["state"], **header}
-    return data, rows, facts, probes, volatility["rows"], evidence
+    return data, rows, facts
 
 
 def event_row(event, config, pack_state, pack_error, facts, rows):
@@ -143,15 +238,21 @@ def event_row(event, config, pack_state, pack_error, facts, rows):
     return row
 
 
-def build(key_dirs, out, config, *, config_bytes, game_state_root=None, log=print, prefer_later=False):
-    """Build into ``out``; return ``(version, failures)``. ``current.json`` is replaced last."""
+def build(key_dirs, out, config, *, config_bytes, results_root, game_state_root=None, log=print,
+          prefer_later=False):
+    """Build into ``out``; return ``(version, failures)``. ``current.json`` is replaced last.
+
+    Each event is built, written and released before the next; only its index row and its
+    checks are kept. ``results_root`` must contain every key directory.
+    """
+    results_root = require_inside(results_root, key_dirs)
+    key_dirs = [Path(key_dir).resolve() for key_dir in key_dirs]
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     events, superseded, inputs = discover(key_dirs, config, prefer_later=prefer_later)
     staging = Path(tempfile.mkdtemp(prefix=".build-", dir=out))
     try:
-        packs, event_rows, episodes, failures, probes, volatility, evidence = {}, [], [], [], [], [], []
-        probe_budget = realism.ProbeBudget()
+        packs, event_rows, failures = {}, [], []
         for event in events:
             pack_state, pack_error, facts, rows = None, None, None, []
             event.load()
@@ -160,15 +261,11 @@ def build(key_dirs, out, config, *, config_bytes, game_state_root=None, log=prin
                     pack_state = "no_profile"
                 else:
                     try:
-                        data, rows, facts, event_probes, event_volatility, event_evidence = build_pack(
-                            event, staging / "events" / event.bundle_id, config, game_state_root)
-                        probe_budget.reserve(event_probes)
+                        data, rows, facts = build_pack(event, staging / "events" / event.bundle_id, config,
+                                                       game_state_root, results_root)
                         packs[event.bundle_id] = {"pack": f"events/{event.bundle_id}/manifest.json",
                                                   **identity(data)}
                         pack_state = "ok"
-                        probes += event_probes
-                        volatility += event_volatility
-                        evidence += event_evidence
                     except Exception as error:   # recorded per event and reported; never silent
                         shutil.rmtree(staging / "events" / event.bundle_id, ignore_errors=True)
                         pack_state, pack_error, rows = "build_failed", f"{type(error).__name__}: {error}", []
@@ -177,30 +274,15 @@ def build(key_dirs, out, config, *, config_bytes, game_state_root=None, log=prin
                 + (f" error={pack_error}" if pack_error else ""))
             event_rows.append(event_row(event, config, pack_state, pack_error, facts, rows))
             event.release()
-            episodes += rows
+            del rows
         checks = [check for event in events for check in event.checks]
-        files = {}
-        tables_out = {
-            "events.parquet": tables.parquet_bytes(event_rows, tables.event_schema(list(config["lenses"]))),
-            "episodes.parquet": tables.parquet_bytes(episodes, tables.EPISODE_SCHEMA),
-            "probes.parquet": tables.parquet_bytes(probes, tables.PROBE_SCHEMA),
-            "volatility.parquet": tables.parquet_bytes(
-                [{**r, "jumps_json": dumps(r["jumps"]).decode().strip()} for r in volatility], tables.VOLATILITY_SCHEMA),
+        files = {name: write_bytes(staging / name, data) for name, data in {
             "verify.json": dumps({"verify_version": 1, "checks": checks}),
-            "events.json": dumps(tables.events_index(config, event_rows)),
-        }
-        summary = tables.summarize(config, event_rows, episodes, probes=probes, volatility=volatility, evidence=evidence)
-        tables_out["summary.json"] = dumps(summary)
-        for name, data in tables_out.items():
-            files[name] = write_bytes(staging / name, data)
+            "events.json": dumps(tables.events_index(config, event_rows))}.items()}
         manifest = {"corpus_manifest_version": CORPUS_MANIFEST_VERSION,
                     "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
                     "inputs": inputs, "superseded": superseded, "events": packs, "files": files}
-        # viability.md names the version, so it is listed after the version is fixed: the
-        # version hashes everything else, and the report is derived only from what it hashes.
         version = hashlib.sha256(dumps(manifest)).hexdigest()[:16]
-        report = tables.viability(config, version, inputs, superseded, event_rows, episodes, summary)
-        manifest["files"]["viability.md"] = write_bytes(staging / "viability.md", report)
         manifest["version"] = version
         manifest_data = dumps(manifest)
         write_bytes(staging / "manifest.json", manifest_data)

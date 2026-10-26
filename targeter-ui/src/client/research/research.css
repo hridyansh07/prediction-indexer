@@ -395,64 +395,7 @@ dl dd {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-  padding: 12px 0;
-}
-.stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.stat-label {
-  color: var(--muted);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.stat strong {
-  font-size: 24px;
-  font-weight: 650;
-}
-.histograms {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
-  padding: 12px 0 20px;
-}
-.histogram {
-  margin: 0;
-}
-.histogram figcaption {
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-.histogram svg {
-  width: 100%;
-  height: auto;
-  overflow: visible;
-}
-.histogram .bar {
-  fill: #3987e5;
-}
-.histogram .marker {
-  stroke: var(--apricot);
-  stroke-dasharray: 3 3;
-}
-.histogram .baseline {
-  stroke: var(--line);
-}
-.histogram .axis {
-  fill: var(--muted);
-  font-size: 10px;
-}
+
 .research-table {
   display: grid;
   border-top: 1px solid var(--line);
@@ -542,4 +485,61 @@ dl dd {
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: clamp(20px, 3vw, 28px);
   letter-spacing: 0;
+}
+
+/* Probes table (RESEARCH_EVENT_SHOWCASE_V1 §6.3) */
+.probes-panel {
+  margin-top: 1rem;
+}
+.probes-panel h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+.probes-wrap {
+  max-height: 22rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.probes-table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 0.78rem;
+}
+.probes-table th,
+.probes-table td {
+  padding: 0.25rem 0.55rem;
+  text-align: right;
+  white-space: nowrap;
+}
+.probes-table th:nth-child(-n + 5),
+.probes-table td:nth-child(-n + 5),
+.probes-table th:last-child,
+.probes-table td:last-child {
+  text-align: left;
+}
+.probes-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.probes-table tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.corpus-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0 0 16px;
+  font-size: 13px;
+}
+.corpus-strip dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.corpus-strip dd {
+  margin: 0;
 }

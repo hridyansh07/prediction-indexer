@@ -1,0 +1,24 @@
+[package]
+name = "research-series"
+version = "0.1.0"
+edition = "2021"
+description = "Byte-exact price series (overview and zoom tiles) from a research profile's transitions stream"
+publish = false
+
+# Standalone crate: it must not join any other Cargo workspace in the repository.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+memchr = "2"
+serde_json = "1"
+sha2 = "0.10"
+wasm-bindgen = "=0.2.129"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

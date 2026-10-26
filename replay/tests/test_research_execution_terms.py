@@ -7,13 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import pyarrow.parquet as pq
-
 from replay.corpus import results
 from replay.game_state import context_header
 from replay.preparation import encoded, prepare
 from replay.research import build as builder
 from replay.research.config import load
+from replay.research.files import Files
+from replay.research.jsonio import read_json
 from replay.tests.research_fixtures import corpus_result, write_json
 from replay.tests.test_preparation import config, detail
 from replay.tests.test_preparation_execution_terms import execution_document, replace_outcomes
@@ -75,12 +75,13 @@ class ResearchExecutionTermsTest(unittest.TestCase):
                     archive.mkdir()
                     out = case / "out"
                     built, failures = builder.build([key], out, CONFIG, config_bytes=CONFIG_PATH.read_bytes(),
-                                                    game_state_root=None if committed_game else archive,
+                                                    results_root=case, game_state_root=None if committed_game else archive,
                                                     log=lambda _: None)
                     self.assertEqual(failures, [])
-                    row = pq.read_table(out / built / "events.parquet").to_pylist()[0]
+                    row = read_json(out / built / "events.json")["events"][0]
                     self.assertEqual((row["state"], row["context"], row["pack"]), ("ok", "ok", "ok"))
-                    game = json.loads((out / built / "events" / BUNDLE / "game.json").read_bytes())
+                    pack = out / built / "events" / BUNDLE
+                    game = Files(pack, read_json(pack / "manifest.json")).document("game.json", 1 << 30)
                     self.assertEqual((game["state"], game["reason"]),
                                      ("no_source", "no_source" if committed_game else "no_fetch"))
 
