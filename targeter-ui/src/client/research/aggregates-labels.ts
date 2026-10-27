@@ -537,12 +537,98 @@ export const TOP_PAIR_COLUMNS: Column[] = [
 
 // ------------------------------------------------------------------ sections
 
-export type AggSection = 'classes' | 'pairs' | 'period' | 'duration';
+export const PHASE_DEFINITIONS: Record<string, string> = {
+  post_match:
+    'Starts at or after the series moneyline’s final extreme run began, on any venue.',
+  after_leg_decided:
+    'At or after a leg market’s decided time, without a reached series decided time.',
+  leg_deciding:
+    'Before a leg market’s decided time and within the configured deciding window (10 minutes by default), without a reached series decided time.',
+  pre_match:
+    'Before scheduled start, with none of the higher-priority decided-time conditions.',
+  in_play:
+    'No decided-time condition applies and the episode is not before a known scheduled start.',
+  undetermined: 'The event’s committed profile is unavailable.',
+};
+
+export const PHASE_COLUMNS: Column[] = [
+  col(
+    'lens',
+    'Strategy',
+    'lens',
+    'The lens that recorded the selected net episode.',
+  ),
+  {
+    ...col(
+      'pairing_class',
+      'Pairing class',
+      'text',
+      'The recorded semantic class of the episode’s legs.',
+    ),
+    get: (r) =>
+      r.pairing_class == null ? null : sentenceCase(String(r.pairing_class)),
+  },
+  {
+    ...col(
+      'phase',
+      'Phase',
+      'text',
+      'Retrospective timing at episode start, using final extreme quote runs; not official settlement.',
+    ),
+    get: (r) => (r.phase == null ? null : sentenceCase(String(r.phase))),
+    title: (r) => PHASE_DEFINITIONS[String(r.phase)],
+  },
+  col(
+    'episodes',
+    'Episodes',
+    'count',
+    'All selected net episodes, including settlement review.',
+  ),
+  col(
+    'net_sum',
+    'Net sum',
+    'money',
+    'Modeled net after fees, summed over unflagged episodes only (USD).',
+  ),
+  col(
+    'settlement_review_episodes',
+    'Review episodes',
+    'count',
+    'Selected net episodes flagged for settlement review, included in Episodes.',
+  ),
+  col(
+    'settlement_review_net_sum',
+    'Review net',
+    'money',
+    'Modeled net of flagged episodes (USD); separate from Net sum.',
+  ),
+  col(
+    'ref_executed_sum',
+    'Executed sum',
+    'money',
+    'Known modeled reference-probe execution, unflagged only (USD); no-trade is zero, unknown is skipped.',
+  ),
+  col(
+    'median_edge_per_set',
+    'Median edge / set',
+    'money',
+    'Median modeled edge per set (USD), including review episodes; null edges are skipped.',
+  ),
+  col(
+    'median_duration_ms',
+    'Median ms',
+    'number',
+    'Median selected-net lifetime in milliseconds, including review; censored durations are lower bounds.',
+  ),
+];
+
+export type AggSection = 'classes' | 'pairs' | 'period' | 'duration' | 'phase';
 export const AGG_SECTIONS: readonly AggSection[] = [
   'classes',
   'pairs',
   'period',
   'duration',
+  'phase',
 ];
 
 export const SECTION_COPY: Record<
@@ -572,6 +658,12 @@ export const SECTION_COPY: Record<
     heading: 'Disagreement duration by venue pair',
     description:
       'How long disagreements and edges lasted, by venue pair and strategy. Durations are measured on opportunities counted once. Short-lived ones are hard to act on: the share columns show how many lasted at least 1 s, 10 s and 60 s.',
+  },
+  phase: {
+    label: 'Edge by phase',
+    heading: 'Edge by phase',
+    description:
+      'Separate in-play spreads from post-match artifacts. Each row groups selected net episodes by strategy, pairing class and timing at episode start. A book is decided at the start of its final usable extreme-midpoint quote run (default thresholds: at least 0.97 or at most 0.03); a market uses its earliest decided book, and the series uses its earliest decided moneyline market on any venue. This is retrospective quote evidence, not an official match-end time. Review money stays separate; counts and medians include review episodes.',
   },
 };
 
@@ -704,6 +796,7 @@ export function coverageCards(
 
 export const COVERAGE_GROUP_TITLES: Record<string, string> = {
   events_by_state: 'Events by state',
+  events_by_series_decided_state: 'Events by series decided state',
   events_by_context_state: 'Events by context state',
   events_by_period_basis: 'Events by period basis',
   lenses_by_state: 'Strategies by state',

@@ -1273,13 +1273,14 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
     (await page.locator('[data-testid="agg-siblings"]').count()) === 1 &&
       !new URL(page.url()).searchParams.has('ag_view'),
   );
-  // Switch through all four sections: each renders rows, a description, a
+  // Switch through all five sections: each renders rows, a description, a
   // column guide, and only that section is visible. The URL carries the choice.
   const sections: [string, string, string][] = [
     ['Sibling disagreement', 'agg-siblings', ''],
     ['Sibling pairs', 'agg-pairs', 'pairs'],
     ['Edge by period', 'agg-edge', 'period'],
     ['Disagreement duration', 'agg-duration', 'duration'],
+    ['Edge by phase', 'agg-phase', 'phase'],
   ];
   for (const [label, panel, view] of sections) {
     await page
@@ -1301,7 +1302,13 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
       (await page.locator('[data-testid="agg-desc"]').count()) === 1 &&
         (await page
           .locator(
-            ['agg-siblings', 'agg-pairs', 'agg-edge', 'agg-duration']
+            [
+              'agg-siblings',
+              'agg-pairs',
+              'agg-edge',
+              'agg-duration',
+              'agg-phase',
+            ]
               .filter((p) => p !== panel)
               .map((p) => `[data-testid="${p}"]`)
               .join(', '),
@@ -1330,7 +1337,90 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
         'edge panel draws a chart',
         (await page.locator('[data-testid="agg-edge"] .u-over').count()) > 0,
       );
+    if (panel === 'agg-phase') {
+      await page
+        .locator('[data-testid="agg-coverage-details"] summary')
+        .click();
+      // Full-page captures must start at the top so the fixed header stays there.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(OUTPUT, 'aggregates-phase.png'),
+        fullPage: true,
+      });
+      const guide = page.locator('[data-testid="agg-phase-guide"]');
+      await guide.locator('summary').click();
+      check(
+        report,
+        'all six phase definitions are present',
+        (await guide.locator('dt').count()) === 6,
+      );
+    }
   }
+  // Deep-linked strategy filter survives reload and every phase row has that lens.
+  await page.goto(`${BASE}/research?ag_view=phase&ag_lens=cover_same`);
+  await page.waitForSelector('[data-testid="agg-phase"] tbody tr', {
+    timeout: 30_000,
+  });
+  await page.reload();
+  await page.waitForSelector('[data-testid="agg-phase"] tbody tr', {
+    timeout: 30_000,
+  });
+  check(
+    report,
+    'phase deep link and strategy filter survive reload',
+    new URL(page.url()).searchParams.get('ag_lens') === 'cover_same' &&
+      (
+        await page
+          .locator('[data-testid="agg-phase"] tbody tr td:first-child')
+          .allTextContents()
+      ).every((label) => label === 'Same-venue implication cover'),
+  );
+  check(
+    report,
+    'phase money cells carry exact tooltips',
+    (await page
+      .locator('[data-testid="agg-phase"] tbody tr td:nth-child(5)')
+      .first()
+      .getAttribute('title')) !== null,
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: path.join(OUTPUT, 'aggregates-phase-filtered.png'),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  check(
+    report,
+    'phase section has no horizontal page overflow at phone width',
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  );
+  await page.screenshot({
+    path: path.join(OUTPUT, 'aggregates-phase-phone.png'),
+    fullPage: true,
+  });
+  const phaseScroll = page.locator('[data-testid="agg-phase"] .agg-scroll');
+  check(
+    report,
+    'phone phase table scrolls to expose its final median column',
+    await phaseScroll.evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+      const last = element.querySelector('th:last-child')!;
+      const outer = element.getBoundingClientRect();
+      const column = last.getBoundingClientRect();
+      return (
+        element.scrollLeft > 0 &&
+        column.left >= outer.left &&
+        column.right <= outer.right + 1
+      );
+    }),
+  );
+  await page.screenshot({
+    path: path.join(OUTPUT, 'aggregates-phase-phone-right.png'),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   // A deep link opens that section directly; back on the classes section the
   // pairs document is not requested until the section is opened.
   await page.goto(`${BASE}/research?ag_view=pairs`);

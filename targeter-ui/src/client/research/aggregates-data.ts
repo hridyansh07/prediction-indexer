@@ -23,7 +23,7 @@ export function useAggregates() {
   });
 }
 
-/** One verified view; each is fetched once per aggregate version. */
+/** One verified view, including edge_by_phase; fetched on demand once per version. */
 export function useView(
   aggregates: Aggregates | undefined,
   name: ViewName,

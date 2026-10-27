@@ -8,6 +8,8 @@ import {
   COUNTED_ONCE_NOTE,
   PAIR_COLUMNS,
   PERIOD_COLUMNS,
+  PHASE_COLUMNS,
+  PHASE_DEFINITIONS,
   SECTION_COPY,
   TOP_PAIR_COLUMNS,
   cellTitle,
@@ -582,6 +584,49 @@ function DurationPanel(props: {
   );
 }
 
+function PhasePanel(props: {
+  aggregates: Aggregates;
+  filters: AggregateFilters;
+}) {
+  const view = useView(props.aggregates, 'edge_by_phase');
+  const rows = useMemo(
+    () => filterRows(view.data?.rows ?? [], props.filters),
+    [view.data, props.filters],
+  );
+  return (
+    <section aria-label="Edge by phase" data-testid="agg-phase">
+      <SectionIntro section="phase" />
+      {view.error ? (
+        <ViewError error={view.error} />
+      ) : !view.data ? (
+        <div className="empty-state">Loading…</div>
+      ) : (
+        <>
+          <Notes doc={view.data} />
+          <DataTable
+            label="Edge by phase"
+            columns={PHASE_COLUMNS}
+            rows={rows}
+            rowKey={(r) => `${r.lens}|${r.pairing_class}|${r.phase}`}
+          />
+          <ColumnGuide columns={PHASE_COLUMNS} name="Edge by phase" />
+          <details className="agg-guide" data-testid="agg-phase-guide">
+            <summary>What the phases mean (in precedence order)</summary>
+            <dl>
+              {Object.entries(PHASE_DEFINITIONS).map(([phase, definition]) => (
+                <div key={phase}>
+                  <dt>{phase.replaceAll('_', ' ')}</dt>
+                  <dd>{definition}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
 // ------------------------------------------------------------------ filters
 
 function FilterBar(props: {
@@ -752,6 +797,9 @@ export function AggregatesTab() {
       )}
       {section === 'duration' && (
         <DurationPanel aggregates={aggregates.data} filters={filters} />
+      )}
+      {section === 'phase' && (
+        <PhasePanel aggregates={aggregates.data} filters={filters} />
       )}
     </>
   );

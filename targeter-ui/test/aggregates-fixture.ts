@@ -1,5 +1,5 @@
 // A small hand-written aggregates OUT directory (RESEARCH_AGGREGATES_V1 §6):
-// current.json, <version>/manifest.json and the five view documents, with correct hashes.
+// current.json, <version>/manifest.json and the six view documents, with correct hashes.
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -157,7 +157,7 @@ const dur = (pair: string, lens: string, kind: string) => ({
 export function views(): Record<string, unknown> {
   const doc = (view: string, rows: unknown[], extra: object = {}) => ({
     view,
-    view_version: 1,
+    view_version: 2,
     config_sha256: CONFIG,
     population: POPULATION,
     notes: [`${view} note`],
@@ -241,6 +241,11 @@ export function views(): Record<string, unknown> {
     ),
     coverage: doc('coverage', [], {
       coverage: {
+        events_by_series_decided_state: [
+          { series_decided_state: 'decided', count: 2 },
+          { series_decided_state: 'undecided', count: 1 },
+          { series_decided_state: 'profile_unavailable', count: 1 },
+        ],
         events_by_state: [
           { state: 'extract_failed', count: 1 },
           { state: 'ok', count: 3 },
@@ -265,6 +270,42 @@ export function views(): Record<string, unknown> {
         ],
       },
     }),
+    edge_by_phase: doc('edge_by_phase', [
+      {
+        lens: 'cross',
+        pairing_class: 'series_moneyline',
+        phase: 'in_play',
+        episodes: 2,
+        net_sum: 3,
+        net_sum_exact: '3',
+        settlement_review_episodes: 0,
+        settlement_review_net_sum: 0,
+        settlement_review_net_sum_exact: '0',
+        ref_executed_sum: 2.5,
+        ref_executed_sum_exact: '2.5',
+        median_edge_per_set: 0.03,
+        median_edge_per_set_exact: '0.03',
+        median_duration_ms: 1500,
+        median_duration_ms_exact: '1500',
+      },
+      {
+        lens: 'cover_same',
+        pairing_class: 'map_winner+map_handicap',
+        phase: 'post_match',
+        episodes: 1,
+        net_sum: 0,
+        net_sum_exact: '0',
+        settlement_review_episodes: 1,
+        settlement_review_net_sum: 9,
+        settlement_review_net_sum_exact: '9',
+        ref_executed_sum: 0,
+        ref_executed_sum_exact: '0',
+        median_edge_per_set: 0.3,
+        median_edge_per_set_exact: '0.3',
+        median_duration_ms: 60000,
+        median_duration_ms_exact: '60000',
+      },
+    ]),
   };
 }
 

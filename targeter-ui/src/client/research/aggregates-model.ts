@@ -12,6 +12,7 @@ export const VIEW_NAMES = [
   'sibling_pairs',
   'edge_by_period',
   'disagreement_duration_by_venue_pair',
+  'edge_by_phase',
   'coverage',
 ] as const;
 export type ViewName = (typeof VIEW_NAMES)[number];
@@ -151,7 +152,7 @@ export async function loadView(
   const doc = parseJson(bytes, path);
   if (!isRecord(doc) || doc.view !== name || !Array.isArray(doc.rows))
     throw new AggregatesUnavailable(`${path} is not the ${name} view`);
-  if (doc.view_version !== 1)
+  if (doc.view_version !== 1 && doc.view_version !== 2)
     throw new AggregatesUnavailable(
       `${path}: view_version ${String(doc.view_version)} is not supported`,
     );
@@ -263,6 +264,10 @@ export function rowMatches(row: Row, f: AggregateFilters): boolean {
   if ('period_kind' in row && row.period_kind !== f.period) return false;
   if (f.review && 'settlement_review_net' in row) {
     const n = row.settlement_review_net;
+    if (typeof n !== 'number' || n <= 0) return false;
+  }
+  if (f.review && 'settlement_review_episodes' in row) {
+    const n = row.settlement_review_episodes;
     if (typeof n !== 'number' || n <= 0) return false;
   }
   return true;

@@ -35,6 +35,8 @@ import {
   COUNTED_ONCE_NOTE,
   PAIR_COLUMNS,
   PERIOD_COLUMNS,
+  PHASE_COLUMNS,
+  PHASE_DEFINITIONS,
   SECTION_COPY,
   TOP_PAIR_COLUMNS,
   coverageCards,
@@ -84,11 +86,12 @@ test('the loader verifies the manifest and every view against its identity', asy
       'sibling_pairs',
       'edge_by_period',
       'disagreement_duration_by_venue_pair',
+      'edge_by_phase',
       'coverage',
     ] as const) {
       const doc = await loadView(fetchBytes, aggregates, name);
       assert.equal(doc.view, name);
-      assert.equal(doc.view_version, 1);
+      assert.equal(doc.view_version, 2);
     }
     const coverage = await loadView(fetchBytes, aggregates, 'coverage');
     assert.ok(
@@ -314,7 +317,7 @@ test('display formatting never alters the exact copy', () => {
 test('the active section lives in ag_view and the default is classes', () => {
   assert.deepEqual(
     [...AGG_SECTIONS],
-    ['classes', 'pairs', 'period', 'duration'],
+    ['classes', 'pairs', 'period', 'duration', 'phase'],
   );
   assert.equal(parseAggSection(new URLSearchParams('')), 'classes');
   assert.equal(
@@ -400,6 +403,7 @@ test('every column of every section has an explanation', () => {
     pairs: PAIR_COLUMNS,
     period: PERIOD_COLUMNS,
     duration: durationColumns(thresholds),
+    phase: PHASE_COLUMNS,
     top: TOP_PAIR_COLUMNS,
   };
   for (const [name, columns] of Object.entries(sections)) {
@@ -429,6 +433,33 @@ test('every column of every section has an explanation', () => {
   for (const c of durationColumns(thresholds))
     if (!c.key.startsWith('share_ge_') && !(c.key in durRow))
       assert.fail(`duration column ${c.key} not in a row`);
+  for (const c of PHASE_COLUMNS)
+    assert.ok(
+      c.key in rowsOf('edge_by_phase')[0],
+      `phase column ${c.key} not in a row`,
+    );
+});
+
+test('phase view filters by strategy and review without recomputing money', () => {
+  const rows = rowsOf('edge_by_phase');
+  assert.deepEqual(filterRows(rows, { ...EMPTY_FILTERS, lens: 'cover_same' }), [
+    rows[1],
+  ]);
+  assert.deepEqual(filterRows(rows, { ...EMPTY_FILTERS, review: true }), [
+    rows[1],
+  ]);
+  assert.equal(rows[1].net_sum_exact, '0');
+  assert.equal(rows[1].settlement_review_net_sum_exact, '9');
+  assert.deepEqual(Object.keys(PHASE_DEFINITIONS), [
+    'post_match',
+    'after_leg_decided',
+    'leg_deciding',
+    'pre_match',
+    'in_play',
+    'undetermined',
+  ]);
+  for (const definition of Object.values(PHASE_DEFINITIONS))
+    assert.ok(definition.length > 30);
 });
 
 test('the coverage cards and tables read the coverage document only', () => {
