@@ -50,6 +50,8 @@ export function AggregatesChart(props: {
           grid: { stroke: '#2d2d37', width: 1 },
           ticks: { stroke: '#2d2d37' },
           incrs: [1, 2, 5, 10, 20, 50, 100, 200, 500],
+          // A day label is ~10 characters; keep ticks far enough apart not to collide.
+          space: 96,
           values: (_u, ticks) => ticks.map((t) => labels[t] ?? ''),
         },
         {

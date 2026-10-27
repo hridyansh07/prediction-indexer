@@ -61,6 +61,7 @@ const klass = (
   executed_sum: 2.5,
   executed_unknown: 1,
   settlement_review_net: review,
+  settlement_review_net_sum: review * 2,
   relations,
   top_pairs: tops,
 });
@@ -96,6 +97,14 @@ const pairRow = (
   executed_sum: 1,
   executed_unknown: 0,
   settlement_review_net: review,
+  settlement_review_net_sum: review * 2,
+  longest_gross_s: 30,
+  gap_gross_median: 0.02,
+  edge_s: 60,
+  gross_episodes: 4,
+  gross_unselected: 1,
+  net_episodes: 2,
+  net_unselected: 1,
 });
 
 const edge = (
@@ -114,6 +123,11 @@ const edge = (
   net_selected: net,
   edge_per_set_median: med,
   edge_per_set_median_exact: med === null ? null : String(med),
+  edge_per_set_p90: med,
+  executed_sum: net,
+  executed_per_market_hour: perHour,
+  executed_unknown: 0,
+  settlement_review_net_sum: 0,
   net_sum: net * 1.5,
   net_per_market_hour: perHour,
   net_per_market_hour_exact: perHour === null ? null : String(perHour),
@@ -128,7 +142,9 @@ const dur = (pair: string, lens: string, kind: string) => ({
   kind,
   episodes: 9,
   duration_median_s: 2.5,
+  duration_p75_s: 6,
   duration_p90_s: 12,
+  duration_p99_s: 30,
   duration_max_s: 40,
   share_ge: [
     { threshold_ms: 1000, share_exact: '2/3', share: 0.6667 },
@@ -225,11 +241,27 @@ export function views(): Record<string, unknown> {
     ),
     coverage: doc('coverage', [], {
       coverage: {
-        events_by_state: { ok: 3, no_profile: 1 },
-        events_by_context_state: { ok: 4 },
-        lens_rows: [
+        events_by_state: [
+          { state: 'extract_failed', count: 1 },
+          { state: 'ok', count: 3 },
+        ],
+        events_by_context_state: [{ context_state: 'ok', count: 4 }],
+        lenses_by_state: [
           { lens: 'cross', state: 'ok', count: 3 },
           { lens: 'multi', state: 'failed', count: 1 },
+        ],
+        market_sets_by_joint_state: [{ joint_state: 'ok', count: 5 }],
+        markets_by_availability_state: [
+          { availability_state: 'ok', count: 9 },
+          { availability_state: 'missing', count: 1 },
+        ],
+        episodes_by_kind_ref_status: [
+          { kind: 'gross', ref_status: null, count: 10 },
+          { kind: 'net', ref_status: 'filled', count: 4 },
+        ],
+        episodes_by_kind_selection: [
+          { kind: 'gross', selected: 6, unselected: 4 },
+          { kind: 'net', selected: 3, unselected: 1 },
         ],
       },
     }),

@@ -1241,7 +1241,7 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
   });
   watch(page, report);
   await page.goto(`${BASE}/research`);
-  await page.waitForSelector('[data-testid="agg-siblings"] .row:not(.head)', {
+  await page.waitForSelector('[data-testid="agg-siblings"] tbody tr', {
     timeout: 30_000,
   });
   await page.waitForLoadState('networkidle');
@@ -1253,22 +1253,99 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
   );
   check(
     report,
-    'coverage strip and population statement render',
-    (await page.locator('[data-testid="agg-coverage"] dd').count()) > 0 &&
-      (await page.locator('[data-testid="agg-population"]').count()) === 1,
+    'about-this-data cards and population statement render',
+    (await page.locator('[data-testid="agg-coverage"] .agg-card').count()) >=
+      5 && (await page.locator('[data-testid="agg-population"]').count()) === 1,
   );
-  for (const panel of ['agg-siblings', 'agg-edge', 'agg-duration'])
-    check(
-      report,
-      `${panel} renders rows`,
-      (await page.locator(`[data-testid="${panel}"] .row:not(.head)`).count()) >
-        0,
-    );
   check(
     report,
-    'edge panel draws a chart',
-    (await page.locator('[data-testid="agg-edge"] .u-over').count()) > 0,
+    'coverage details render as tables',
+    (await page
+      .locator('[data-testid="agg-coverage-details"] summary')
+      .click()
+      .then(() =>
+        page.locator('[data-testid="agg-coverage-details"] table').count(),
+      )) > 0,
   );
+  check(
+    report,
+    'the default section is the classes',
+    (await page.locator('[data-testid="agg-siblings"]').count()) === 1 &&
+      !new URL(page.url()).searchParams.has('ag_view'),
+  );
+  // Switch through all four sections: each renders rows, a description, a
+  // column guide, and only that section is visible. The URL carries the choice.
+  const sections: [string, string, string][] = [
+    ['Sibling disagreement', 'agg-siblings', ''],
+    ['Sibling pairs', 'agg-pairs', 'pairs'],
+    ['Edge by period', 'agg-edge', 'period'],
+    ['Disagreement duration', 'agg-duration', 'duration'],
+  ];
+  for (const [label, panel, view] of sections) {
+    await page
+      .locator('[data-testid="agg-switch"] button', { hasText: label })
+      .click();
+    await page.waitForSelector(`[data-testid="${panel}"] tbody tr`, {
+      timeout: 60_000,
+    });
+    check(
+      report,
+      `${panel} renders rows, a description and a column guide`,
+      (await page.locator(`[data-testid="${panel}"] tbody tr`).count()) > 0 &&
+        (await page.locator('[data-testid="agg-desc"]').count()) === 1 &&
+        (await page.locator('[data-testid="agg-guide"] dt').count()) > 0,
+    );
+    check(
+      report,
+      `${panel} is the only section shown`,
+      (await page.locator('[data-testid="agg-desc"]').count()) === 1 &&
+        (await page
+          .locator(
+            ['agg-siblings', 'agg-pairs', 'agg-edge', 'agg-duration']
+              .filter((p) => p !== panel)
+              .map((p) => `[data-testid="${p}"]`)
+              .join(', '),
+          )
+          .count()) === 0,
+    );
+    check(
+      report,
+      `${panel} keeps ag_view=${view || '(default)'} in the URL`,
+      new URL(page.url()).searchParams.get('ag_view') === (view || null),
+    );
+    check(
+      report,
+      `${panel} cells do not overflow their cell`,
+      (await page.evaluate(
+        (sel) =>
+          [...document.querySelectorAll(`${sel} th, ${sel} td`)].filter(
+            (c) => c.scrollWidth > c.clientWidth + 1,
+          ).length,
+        `[data-testid="${panel}"]`,
+      )) === 0,
+    );
+    if (panel === 'agg-edge')
+      check(
+        report,
+        'edge panel draws a chart',
+        (await page.locator('[data-testid="agg-edge"] .u-over').count()) > 0,
+      );
+  }
+  // A deep link opens that section directly; back on the classes section the
+  // pairs document is not requested until the section is opened.
+  await page.goto(`${BASE}/research?ag_view=pairs`);
+  await page.waitForSelector('[data-testid="agg-pairs"] tbody tr', {
+    timeout: 60_000,
+  });
+  check(
+    report,
+    'ag_view=pairs opens the pairs section directly',
+    (await page.locator('[data-testid="agg-pairs"]').count()) === 1,
+  );
+  await page.goto(`${BASE}/research`);
+  await page.waitForSelector('[data-testid="agg-siblings"] tbody tr', {
+    timeout: 30_000,
+  });
   // Expand the first class and follow a top pair to its event page.
   await page
     .locator('[data-testid="agg-siblings"] button[aria-expanded]')
@@ -1304,7 +1381,8 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
   }
   // Filters live in the URL: reload keeps them.
   await page.goto(`${BASE}/research?ag_period=week`);
-  await page.waitForSelector('[data-testid="agg-edge"] .row:not(.head)', {
+  await page.goto(`${BASE}/research?ag_view=period&ag_period=week`);
+  await page.waitForSelector('[data-testid="agg-edge"] tbody tr', {
     timeout: 30_000,
   });
   check(

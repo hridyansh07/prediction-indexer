@@ -29,6 +29,28 @@ import {
   type FetchBytes,
   type Row,
 } from '../src/client/research/aggregates-model.js';
+import {
+  AGG_SECTIONS,
+  CLASS_COLUMNS,
+  COUNTED_ONCE_NOTE,
+  PAIR_COLUMNS,
+  PERIOD_COLUMNS,
+  SECTION_COPY,
+  TOP_PAIR_COLUMNS,
+  coverageCards,
+  coverageTables,
+  durationColumns,
+  filterLabel,
+  formatCell,
+  formatMoney,
+  gameLabel,
+  kindLabel,
+  lensLabel,
+  marketTypesLabel,
+  parseAggSection,
+  titleCase,
+  withAggSection,
+} from '../src/client/research/aggregates-labels.js';
 import { IdentityError } from '../src/client/research/research-model.js';
 import { handleMounts, mountsFromEnv } from '../research-serve.js';
 import {
@@ -285,6 +307,160 @@ test('display formatting never alters the exact copy', () => {
     }),
     'ok 3 · lens (lens cross · count 1) · none null',
   );
+});
+
+// ------------------------------------------------------------------ section switcher
+
+test('the active section lives in ag_view and the default is classes', () => {
+  assert.deepEqual(
+    [...AGG_SECTIONS],
+    ['classes', 'pairs', 'period', 'duration'],
+  );
+  assert.equal(parseAggSection(new URLSearchParams('')), 'classes');
+  assert.equal(
+    parseAggSection(new URLSearchParams('ag_view=bogus')),
+    'classes',
+  );
+  for (const s of AGG_SECTIONS) {
+    const written = withAggSection(
+      new URLSearchParams('ag_game=cs2&tab=events'),
+      s,
+    );
+    assert.equal(parseAggSection(written), s);
+    // Other params, including the filters, survive a switch.
+    assert.equal(written.get('ag_game'), 'cs2');
+    assert.equal(written.get('tab'), 'events');
+    assert.equal(written.has('ag_view'), s !== 'classes');
+  }
+  // Filters written afterwards keep the section.
+  const kept = withAggregateFilters(
+    withAggSection(new URLSearchParams(), 'period'),
+    { ...EMPTY_FILTERS, period: 'week' },
+  );
+  assert.equal(kept.toString(), 'ag_view=period&ag_period=week');
+  for (const s of AGG_SECTIONS) {
+    assert.ok(SECTION_COPY[s].description.length > 80);
+    assert.ok(SECTION_COPY[s].label);
+  }
+  assert.match(COUNTED_ONCE_NOTE, /Settlement review/);
+});
+
+// ------------------------------------------------------------------ labels
+
+test('raw slugs are humanised for display only', () => {
+  assert.equal(gameLabel('counter_strike_2'), 'Counter-Strike 2');
+  assert.equal(gameLabel('league_of_legends'), 'League of Legends');
+  assert.equal(gameLabel('dota_2'), 'Dota 2');
+  assert.equal(gameLabel('valorant'), 'Valorant');
+  assert.equal(gameLabel('rocket_league'), 'Rocket League');
+  assert.equal(gameLabel(null), 'Unknown game');
+  assert.equal(titleCase('a_b'), 'A B');
+  assert.equal(
+    marketTypesLabel('map_handicap+series_moneyline'),
+    'Map handicap + Series moneyline',
+  );
+  assert.equal(filterLabel('pair', 'kalshi+polymarket'), 'Kalshi + Polymarket');
+  assert.equal(lensLabel('cross'), 'Cross-venue complete set');
+  assert.equal(lensLabel('cover_cross'), 'Cross-venue implication cover');
+  assert.equal(lensLabel('cover_same'), 'Same-venue implication cover');
+  assert.equal(lensLabel('multi'), 'Same-venue multi-market');
+  assert.equal(lensLabel('complement'), 'Same-venue complement');
+  assert.equal(lensLabel('all'), 'All strategies');
+  assert.equal(kindLabel('gross'), 'Disagreement (before fees)');
+  assert.equal(kindLabel('net'), 'Edge (after fees)');
+  assert.equal(filterLabel('lens', 'cross'), 'Cross-venue complete set');
+  assert.equal(filterLabel('types', 'series_moneyline'), 'Series moneyline');
+  assert.equal(filterLabel('relation', 'MUTUAL_EXCLUSION'), 'Mutual exclusion');
+
+  assert.equal(formatMoney(115827.09969), '$115,827');
+  assert.equal(formatMoney(12.345), '$12.35');
+  assert.equal(formatMoney(0.0035352112676056337), '$0.0035');
+  assert.equal(formatMoney(0.01), '$0.01');
+  assert.equal(formatMoney(0), '$0');
+  assert.equal(formatMoney(-2.5), '-$2.50');
+  assert.equal(formatMoney(null), '—');
+
+  // A cell shows the label; the row (and so the filter value) keeps the raw one.
+  const row = rowsOf('sibling_disagreement')[1];
+  const col = (key: string) => CLASS_COLUMNS.find((c) => c.key === key)!;
+  assert.equal(formatCell(row, col('game')), 'Lol'); // slug fallback
+  assert.equal(row.game, 'lol');
+  assert.equal(
+    formatCell(row, col('market_types')),
+    'Map winner + Series moneyline',
+  );
+  assert.equal(formatCell(row, col('disagreement_share')), '5%');
+  assert.equal(formatCell({ game: null }, col('game')), '—');
+});
+
+test('every column of every section has an explanation', () => {
+  const thresholds = [1000, 10000, 60000];
+  const sections: Record<string, typeof CLASS_COLUMNS> = {
+    classes: CLASS_COLUMNS,
+    pairs: PAIR_COLUMNS,
+    period: PERIOD_COLUMNS,
+    duration: durationColumns(thresholds),
+    top: TOP_PAIR_COLUMNS,
+  };
+  for (const [name, columns] of Object.entries(sections)) {
+    const keys = new Set<string>();
+    for (const c of columns) {
+      assert.ok(c.label, `${name}: a column has no label`);
+      assert.ok(c.help.length >= 12, `${name}.${c.key} has no explanation`);
+      assert.ok(!keys.has(c.key), `${name}: duplicate column ${c.key}`);
+      keys.add(c.key);
+    }
+  }
+  const labels = durationColumns(thresholds).map((c) => c.label);
+  assert.ok(labels.includes('≥ 10 s') && labels.includes('≥ 1 s'));
+  // Every field a real view row carries as a displayed column is a column here.
+  const classRow = rowsOf('sibling_disagreement')[0];
+  for (const c of CLASS_COLUMNS)
+    if (!(c.key in classRow)) assert.fail(`class column ${c.key} not in a row`);
+  const pairRow = rowsOf('sibling_pairs')[0];
+  for (const c of PAIR_COLUMNS)
+    if (c.key !== 'title' && !(c.key in pairRow))
+      assert.fail(`pair column ${c.key} not in a row`);
+  const periodRow = rowsOf('edge_by_period')[0];
+  for (const c of PERIOD_COLUMNS)
+    if (!(c.key in periodRow))
+      assert.fail(`period column ${c.key} not in a row`);
+  const durRow = rowsOf('disagreement_duration_by_venue_pair')[0];
+  for (const c of durationColumns(thresholds))
+    if (!c.key.startsWith('share_ge_') && !(c.key in durRow))
+      assert.fail(`duration column ${c.key} not in a row`);
+});
+
+test('the coverage cards and tables read the coverage document only', () => {
+  const coverage = (views().coverage as { coverage: Record<string, unknown> })
+    .coverage;
+  const cards = coverageCards(
+    coverage,
+    { event_date_range: { first: '2026-08-25', last: '2026-10-04' } },
+    VERSION,
+  );
+  const by = Object.fromEntries(cards.map((c) => [c.key, c]));
+  assert.equal(by.events.value, '3');
+  assert.match(by.events.sub, /ok of 4/);
+  assert.match(by.events.sub, /1 extract failed/);
+  assert.equal(by.episodes_gross.value, '10');
+  assert.match(by.episodes_gross.sub, /counted once after overlap removal: 6/);
+  assert.equal(by.episodes_net.value, '4');
+  assert.match(by.episodes_net.sub, /: 3$/);
+  assert.equal(by.sets.value, '5');
+  assert.equal(by.markets.value, '10');
+  assert.match(by.markets.sub, /9 with quotes available/);
+  assert.equal(by.version.value, VERSION);
+  assert.match(by.version.sub, /2026-08-25 to 2026-10-04/);
+
+  const tables = coverageTables(coverage);
+  const lenses = tables.find((t) => t.key === 'lenses_by_state')!;
+  assert.deepEqual(lenses.columns, ['Lens', 'State', 'Count']);
+  assert.deepEqual(lenses.rows[0], ['Cross-venue complete set', 'Ok', '3']);
+  const refs = tables.find((t) => t.key === 'episodes_by_kind_ref_status')!;
+  assert.deepEqual(refs.rows[0], ['Disagreement (before fees)', 'none', '10']);
+  const sel = tables.find((t) => t.key === 'episodes_by_kind_selection')!;
+  assert.deepEqual(sel.columns, ['Kind', 'Selected', 'Unselected']);
 });
 
 // ------------------------------------------------------------------ mount

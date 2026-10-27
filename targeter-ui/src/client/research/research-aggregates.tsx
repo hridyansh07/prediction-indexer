@@ -3,13 +3,31 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { AggregatesChart } from './aggregates-chart';
 import { useAggregates, useView } from './aggregates-data';
 import {
+  AGG_SECTIONS,
+  CLASS_COLUMNS,
+  COUNTED_ONCE_NOTE,
+  PAIR_COLUMNS,
+  PERIOD_COLUMNS,
+  SECTION_COPY,
+  TOP_PAIR_COLUMNS,
+  cellTitle,
+  coverageCards,
+  coverageTables,
+  durationColumns,
+  filterLabel,
+  formatCell,
+  isTextual,
+  marketTypesLabel,
+  parseAggSection,
+  withAggSection,
+  type AggSection,
+  type Column,
+} from './aggregates-labels';
+import {
   AggregatesUnavailable,
-  describeCoverage,
   distinct,
   EMPTY_FILTERS,
-  exactTitle,
   filterRows,
-  formatValue,
   parseAggregateFilters,
   populationStatement,
   sortRows,
@@ -20,16 +38,18 @@ import {
   type ViewDocument,
 } from './aggregates-model';
 
-interface Column {
-  key: string;
-  label: string;
-  share?: boolean;
-  get?: (row: Row) => unknown;
-  title?: (row: Row) => string | undefined;
-  mono?: boolean;
+/** Wraps ISO dates in a no-break span so a range never splits at a hyphen. */
+function noBreakDates(text: string): ReactNode[] {
+  return text.split(/(\d{4}-\d{2}-\d{2})/).map((part, i) =>
+    i % 2 ? (
+      <span key={i} className="nb">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
 }
-
-const val = (row: Row, c: Column) => (c.get ? c.get(row) : row[c.key]);
 
 function ViewError(props: { error: Error }) {
   return (
@@ -39,6 +59,7 @@ function ViewError(props: { error: Error }) {
   );
 }
 
+/** The data's own notes, folded away: the section text already says the essentials. */
 function Notes(props: { doc: ViewDocument }) {
   const { notes } = props.doc;
   const lines = Array.isArray(notes)
@@ -48,17 +69,50 @@ function Notes(props: { doc: ViewDocument }) {
       : [];
   if (lines.length === 0) return null;
   return (
-    <p className="muted small agg-notes">
+    <details className="muted small agg-notes">
+      <summary>Technical notes from the data</summary>
       {lines.map((line, i) => (
         <span key={i} className="reason">
           {line}
         </span>
       ))}
-    </p>
+    </details>
   );
 }
 
-/** A dense sortable table; the first `limit` rows are drawn, more on request. */
+/** A collapsible label -> explanation list for the columns of a table. */
+function ColumnGuide(props: { columns: Column[]; name: string }) {
+  return (
+    <details className="agg-guide" open data-testid="agg-guide">
+      <summary>What the columns mean</summary>
+      <dl aria-label={`${props.name} columns`}>
+        {props.columns.map((c) => (
+          <div key={c.key}>
+            <dt>{c.label}</dt>
+            <dd>{c.help}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+function SectionIntro(props: { section: AggSection }) {
+  return (
+    <>
+      <h2>{SECTION_COPY[props.section].heading}</h2>
+      <p className="agg-desc" data-testid="agg-desc">
+        {SECTION_COPY[props.section].description}
+      </p>
+      <p className="muted small agg-counted">{COUNTED_ONCE_NOTE}</p>
+    </>
+  );
+}
+
+/**
+ * A sortable table in its own horizontal scroller. Cells never wrap or shrink, so
+ * nothing overlaps; the first column stays put while the rest scrolls.
+ */
 function DataTable(props: {
   label: string;
   columns: Column[];
@@ -66,11 +120,11 @@ function DataTable(props: {
   rowKey: (row: Row) => string;
   initialSort?: { key: string; desc: boolean };
   expandable?: (row: Row) => ReactNode;
-  first?: (row: Row) => ReactNode;
-  firstLabel?: string;
+  render?: Record<string, (row: Row) => ReactNode>;
   limit?: number;
+  compact?: boolean;
 }) {
-  const { columns, rows, expandable, first } = props;
+  const { columns, rows, expandable, render } = props;
   const [sort, setSort] = useState(props.initialSort ?? null);
   const [open, setOpen] = useState<string | null>(null);
   const [shown, setShown] = useState(props.limit ?? Infinity);
@@ -84,89 +138,97 @@ function DataTable(props: {
       column?.get ? (row) => column.get!(row) : undefined,
     );
   }, [rows, sort, columns]);
-  const grid = {
-    gridTemplateColumns: `${expandable || first ? 'minmax(150px, 2fr) ' : ''}${columns
-      .map(() => 'minmax(84px, 1fr)')
-      .join(' ')}`,
-    minWidth: `${(expandable || first ? 180 : 0) + columns.length * 94}px`,
-  };
   const visible = sorted.slice(0, shown);
   return (
-    <div className="research-table-wrap">
-      <div
-        className="research-table agg-table"
-        role="table"
-        aria-label={props.label}
-      >
-        <div className="row head" role="row" style={grid}>
-          {(expandable || first) && <span>{props.firstLabel ?? 'Game'}</span>}
-          {columns.map((c) => (
-            <span key={c.key}>
-              <button
-                type="button"
-                className="sort"
-                onClick={() =>
-                  setSort((s) => ({
-                    key: c.key,
-                    desc: s?.key === c.key ? !s.desc : true,
-                  }))
-                }
-              >
-                {c.label}
-                {sort?.key === c.key ? (sort.desc ? ' ↓' : ' ↑') : ''}
-              </button>
-            </span>
-          ))}
-        </div>
-        {visible.map((row) => {
-          const key = props.rowKey(row);
-          const isOpen = open === key;
-          return (
-            <Fragment key={key}>
-              <div
-                className={`row${expandable ? ' link' : ''}`}
-                role="row"
-                style={grid}
-                onClick={
-                  expandable ? () => setOpen(isOpen ? null : key) : undefined
-                }
-              >
-                {(expandable || first) && (
-                  <span>
-                    {expandable && (
-                      <button
-                        type="button"
-                        className="sort"
-                        aria-expanded={isOpen}
-                        aria-label={isOpen ? 'Collapse class' : 'Expand class'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setOpen(isOpen ? null : key);
-                        }}
+    <div className="agg-table-wrap">
+      <div className="agg-scroll" tabIndex={0} aria-label={props.label}>
+        <table className={`agg-grid${props.compact ? ' compact' : ''}`}>
+          <thead>
+            <tr>
+              {columns.map((c, i) => (
+                <th
+                  key={c.key}
+                  scope="col"
+                  title={c.help}
+                  className={`${i === 0 ? 'sticky ' : ''}${isTextual(c) ? 'txt' : ''}`}
+                  aria-sort={
+                    sort?.key === c.key
+                      ? sort.desc
+                        ? 'descending'
+                        : 'ascending'
+                      : undefined
+                  }
+                >
+                  <button
+                    type="button"
+                    className="sort"
+                    title={c.help}
+                    onClick={() =>
+                      setSort((s) => ({
+                        key: c.key,
+                        desc: s?.key === c.key ? !s.desc : true,
+                      }))
+                    }
+                  >
+                    {c.label}
+                    {sort?.key === c.key ? (sort.desc ? ' ↓' : ' ↑') : ''}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row) => {
+              const key = props.rowKey(row);
+              const isOpen = open === key;
+              return (
+                <Fragment key={key}>
+                  <tr
+                    className={expandable ? 'link' : undefined}
+                    onClick={
+                      expandable
+                        ? () => setOpen(isOpen ? null : key)
+                        : undefined
+                    }
+                  >
+                    {columns.map((c, i) => (
+                      <td
+                        key={c.key}
+                        className={`${i === 0 ? 'sticky ' : ''}${isTextual(c) ? 'txt' : ''}${c.kind === 'date' ? ' mono' : ''}`}
+                        title={cellTitle(row, c)}
                       >
-                        {isOpen ? '▾' : '▸'}{' '}
-                      </button>
-                    )}
-                    {first?.(row)}
-                  </span>
-                )}
-                {columns.map((c) => {
-                  const v = val(row, c);
-                  return (
-                    <span
-                      key={c.key}
-                      className={c.mono ? 'mono' : undefined}
-                      title={c.title ? c.title(row) : exactTitle(row, c.key)}
-                    >
-                      {formatValue(v, c.share)}
-                    </span>
-                  );
-                })}
-              </div>
-              {isOpen && expandable?.(row)}
-            </Fragment>
-          );
-        })}
+                        {i === 0 && expandable && (
+                          <button
+                            type="button"
+                            className="sort agg-toggle"
+                            aria-expanded={isOpen}
+                            aria-label={
+                              isOpen ? 'Collapse class' : 'Expand class'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpen(isOpen ? null : key);
+                            }}
+                          >
+                            {isOpen ? '▾' : '▸'}
+                          </button>
+                        )}
+                        {render?.[c.key]?.(row) ?? formatCell(row, c)}
+                      </td>
+                    ))}
+                  </tr>
+                  {isOpen && expandable && (
+                    <tr className="expanded">
+                      <td colSpan={columns.length}>
+                        <div className="agg-top-wrap">{expandable(row)}</div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
         {rows.length === 0 && (
           <div className="empty-state">No rows match the filters.</div>
         )}
@@ -184,49 +246,6 @@ function DataTable(props: {
   );
 }
 
-const num = (key: string, label: string, share = false): Column => ({
-  key,
-  label,
-  share,
-});
-
-const CLASS_COLUMNS: Column[] = [
-  { key: 'game', label: 'Game' },
-  { key: 'market_types', label: 'Market types' },
-  { key: 'venue_pair', label: 'Venue pair' },
-  num('pairs', 'Pairs'),
-  num('events', 'Events'),
-  num('disagreement_share', 'Disagreement share', true),
-  num('joint_usable_h', 'Joint usable h'),
-  num('disagreement_h', 'Disagreement h'),
-  num('gap_gross_median', 'Gap gross median'),
-  num('net_selected', 'Net selected'),
-  num('net_sum', 'Net sum'),
-  num('edge_per_set_median', 'Edge/set median'),
-  num('executed_sum', 'Executed sum'),
-  num('executed_unknown', 'Executed unknown'),
-  num('settlement_review_net', 'Review episodes'),
-  num('settlement_review_net_sum', 'Review net sum'),
-];
-
-const PAIR_COLUMNS: Column[] = [
-  { key: 'game', label: 'Game' },
-  { key: 'market_types', label: 'Market types' },
-  { key: 'venue_pair', label: 'Venue pair' },
-  { key: 'event_date', label: 'Date', mono: true },
-  num('disagreement_share', 'Disagreement share', true),
-  num('joint_usable_s', 'Joint usable s'),
-  num('disagreement_s', 'Disagreement s'),
-  num('gap_gross_median', 'Gap gross median'),
-  num('net_selected', 'Net selected'),
-  num('net_sum', 'Net sum'),
-  num('edge_per_set_median', 'Edge/set median'),
-  num('executed_sum', 'Executed sum'),
-  num('executed_unknown', 'Executed unknown'),
-  num('settlement_review_net', 'Review episodes'),
-  num('settlement_review_net_sum', 'Review net sum'),
-];
-
 const classKey = (r: Row) => `${r.game}|${r.market_types}|${r.venue_pair}`;
 const pairKey = (r: Row) => `${r.bundle_id}|${r.market_set}`;
 const eventLink = (r: Row) => (
@@ -237,6 +256,7 @@ const eventLink = (r: Row) => (
     {String(r.title ?? r.bundle_id)}
   </Link>
 );
+const TOP_RENDER = { title: eventLink };
 
 // ------------------------------------------------------------------ panels
 
@@ -246,67 +266,121 @@ function CoveragePanel(props: { aggregates: Aggregates }) {
   if (!view.data) return <div className="empty-state">Loading coverage…</div>;
   const { population, coverage } = view.data;
   const statement = populationStatement(population ?? {});
+  const cards = coverageCards(
+    coverage ?? {},
+    population ?? {},
+    props.aggregates.pointer.version,
+  );
+  const tables = coverageTables(coverage ?? {});
+  const inputs = Array.isArray(population?.inputs)
+    ? (population.inputs as Row[])
+    : [];
   return (
-    <section aria-label="Coverage" data-testid="agg-coverage">
-      <dl className="corpus-strip corpus-meta">
-        <div>
-          <dt>Version</dt>
-          <dd>
-            <code>{props.aggregates.pointer.version}</code>
-          </dd>
-        </div>
-        {Object.entries(coverage ?? {}).map(([key, value]) => (
-          <div key={key}>
-            <dt>{key.replace(/_/g, ' ')}</dt>
-            <dd title={JSON.stringify(value)}>{describeCoverage(value)}</dd>
+    <section aria-label="About this data" data-testid="agg-coverage">
+      <h2>About this data</h2>
+      <div className="agg-cards">
+        {cards.map((c) => (
+          <div className="agg-card" key={c.key} title={c.title}>
+            <span className="agg-card-label">{c.label}</span>
+            <strong
+              className={
+                c.key === 'version' ? 'agg-card-value mono' : 'agg-card-value'
+              }
+            >
+              {c.value}
+            </strong>
+            {c.sub && (
+              <span className="agg-card-sub">{noBreakDates(c.sub)}</span>
+            )}
           </div>
         ))}
-      </dl>
+      </div>
       {statement && (
         <p className="muted small" data-testid="agg-population">
           {statement}
         </p>
       )}
-      <details className="muted small">
-        <summary>Population</summary>
-        <dl className="corpus-strip">
-          {Object.entries(population ?? {})
-            .filter(([, v]) => v !== statement)
-            .map(([key, value]) => (
-              <div key={key}>
-                <dt>{key.replace(/_/g, ' ')}</dt>
-                <dd>{describeCoverage(value)}</dd>
-              </div>
-            ))}
-        </dl>
+      <details className="agg-details" data-testid="agg-coverage-details">
+        <summary>Coverage details</summary>
+        <div className="agg-covgrid">
+          {tables.map((t) => (
+            <div key={t.key} className="agg-covtable">
+              <h3>{t.title}</h3>
+              <table className="agg-mini">
+                <thead>
+                  <tr>
+                    {t.columns.map((h, i) => (
+                      <th
+                        key={h}
+                        scope="col"
+                        className={i === t.columns.length - 1 ? '' : 'txt'}
+                      >
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {t.rows.map((r, i) => (
+                    <tr key={i}>
+                      {r.map((v, j) => (
+                        <td key={j} className={j === r.length - 1 ? '' : 'txt'}>
+                          {v}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+          {inputs.length > 0 && (
+            <div className="agg-covtable">
+              <h3>Source corpora</h3>
+              <table className="agg-mini">
+                <thead>
+                  <tr>
+                    <th scope="col" className="txt">
+                      Corpus
+                    </th>
+                    <th scope="col">Bundles</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inputs.map((i) => (
+                    <tr key={String(i.key_prefix)}>
+                      <td
+                        className="txt mono"
+                        title={String(i.corpus_key ?? '')}
+                      >
+                        {String(i.key_prefix)}
+                      </td>
+                      <td>{String(i.bundles)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </details>
     </section>
   );
 }
 
-function SiblingPanel(props: {
+function ClassesPanel(props: {
   aggregates: Aggregates;
   filters: AggregateFilters;
 }) {
   const { aggregates, filters } = props;
   const classes = useView(aggregates, 'sibling_disagreement');
-  const [wantPairs, setWantPairs] = useState(false);
-  const pairs = useView(aggregates, 'sibling_pairs', wantPairs);
   const rows = useMemo(
     () => filterRows(classes.data?.rows ?? [], filters),
     [classes.data, filters],
   );
-  const pairRows = useMemo(
-    () => filterRows(pairs.data?.rows ?? [], filters),
-    [pairs.data, filters],
-  );
   return (
     <section aria-label="Sibling disagreement" data-testid="agg-siblings">
-      <h2>Sibling disagreement</h2>
-      <p className="muted small">
-        Related market sets by game, market types and venue pair. Expand a class
-        for its most-disagreeing pairs.
-      </p>
+      <SectionIntro section="classes" />
       {classes.error ? (
         <ViewError error={classes.error} />
       ) : !classes.data ? (
@@ -317,98 +391,77 @@ function SiblingPanel(props: {
           <p className="muted small">{rows.length} classes shown</p>
           <DataTable
             label="Sibling classes"
-            columns={CLASS_COLUMNS.slice(1)}
+            columns={CLASS_COLUMNS}
             rows={rows}
             rowKey={classKey}
-            first={(r) => <>{String(r.game ?? '—')}</>}
             expandable={(r) => (
               <div className="agg-top" data-testid="agg-top-pairs">
                 <span className="reason">
-                  Top pairs by disagreement share
+                  Most-disagreeing market sets, by disagreement share
                   {Array.isArray(r.relations) && r.relations.length > 0
-                    ? ` · relations ${(r.relations as string[]).join(', ')}`
+                    ? ` · relations: ${(r.relations as string[]).join(', ')}`
                     : ''}
                 </span>
-                <table className="readout">
-                  <thead>
-                    <tr>
-                      <th>Event</th>
-                      <th>Date</th>
-                      <th>Market set</th>
-                      <th>Share</th>
-                      <th>Disagreement s</th>
-                      <th>Net sum</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {((r.top_pairs as Row[] | undefined) ?? []).map((p) => (
-                      <tr key={pairKey(p)}>
-                        <td>
-                          <Link to={`/research/events/${String(p.bundle_id)}`}>
-                            {String(p.title ?? p.bundle_id)}
-                          </Link>
-                        </td>
-                        <td className="mono">{formatValue(p.event_date)}</td>
-                        <td className="mono">{formatValue(p.market_set)}</td>
-                        <td title={exactTitle(p, 'disagreement_share')}>
-                          {formatValue(p.disagreement_share, true)}
-                        </td>
-                        <td title={exactTitle(p, 'disagreement_s')}>
-                          {formatValue(p.disagreement_s)}
-                        </td>
-                        <td title={exactTitle(p, 'net_sum')}>
-                          {formatValue(p.net_sum)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable
+                  label="Top pairs"
+                  columns={TOP_PAIR_COLUMNS}
+                  rows={(r.top_pairs as Row[] | undefined) ?? []}
+                  rowKey={pairKey}
+                  render={TOP_RENDER}
+                  compact
+                />
               </div>
             )}
           />
+          <ColumnGuide columns={CLASS_COLUMNS} name="Sibling classes" />
         </>
       )}
-      <div className="research-filters" role="group" aria-label="All pairs">
-        <button
-          type="button"
-          disabled={wantPairs}
-          onClick={() => setWantPairs(true)}
-        >
-          Load all pairs
-        </button>
-        <span className="muted small">
-          The full pair table can be tens of MB; it loads only on request.
-        </span>
-      </div>
-      {wantPairs &&
-        (pairs.error ? (
-          <ViewError error={pairs.error} />
-        ) : !pairs.data ? (
-          <div className="empty-state">
-            Loading and verifying sibling pairs…
-          </div>
-        ) : (
-          <>
-            <p className="muted small" data-testid="agg-pairs-count">
-              {pairRows.length} of {pairs.data.rows.length} pairs shown
-            </p>
-            <DataTable
-              label="Sibling pairs"
-              columns={PAIR_COLUMNS}
-              rows={pairRows}
-              rowKey={pairKey}
-              first={eventLink}
-              firstLabel="Event"
-              limit={500}
-              initialSort={{ key: 'disagreement_share', desc: true }}
-            />
-          </>
-        ))}
     </section>
   );
 }
 
-function EdgePanel(props: {
+function PairsPanel(props: {
+  aggregates: Aggregates;
+  filters: AggregateFilters;
+}) {
+  const { aggregates, filters } = props;
+  // Mounted only while this section is open, so the ~12 MB document loads on demand.
+  const pairs = useView(aggregates, 'sibling_pairs');
+  const pairRows = useMemo(
+    () => filterRows(pairs.data?.rows ?? [], filters),
+    [pairs.data, filters],
+  );
+  return (
+    <section aria-label="Sibling pairs" data-testid="agg-pairs">
+      <SectionIntro section="pairs" />
+      {pairs.error ? (
+        <ViewError error={pairs.error} />
+      ) : !pairs.data ? (
+        <div className="empty-state">Loading and verifying sibling pairs…</div>
+      ) : (
+        <>
+          <Notes doc={pairs.data} />
+          <p className="muted small" data-testid="agg-pairs-count">
+            {pairRows.length.toLocaleString('en-US')} of{' '}
+            {pairs.data.rows.length.toLocaleString('en-US')} pairs shown
+          </p>
+          <DataTable
+            label="Sibling pairs"
+            columns={PAIR_COLUMNS}
+            rows={pairRows}
+            rowKey={pairKey}
+            render={TOP_RENDER}
+            limit={500}
+            initialSort={{ key: 'disagreement_share', desc: true }}
+          />
+          <ColumnGuide columns={PAIR_COLUMNS} name="Sibling pairs" />
+        </>
+      )}
+    </section>
+  );
+}
+
+function PeriodPanel(props: {
   aggregates: Aggregates;
   filters: AggregateFilters;
 }) {
@@ -426,7 +479,7 @@ function EdgePanel(props: {
     );
     const series = (key: string) =>
       types.map((t) => ({
-        label: t,
+        label: marketTypesLabel(t),
         values: labels.map((p) => {
           const v = index.get(`${t}|${p}`)?.[key];
           return typeof v === 'number' ? v : null;
@@ -439,27 +492,9 @@ function EdgePanel(props: {
       hour: series('net_per_market_hour'),
     };
   }, [rows]);
-  const columns: Column[] = [
-    { key: 'period', label: 'Period', mono: true },
-    { key: 'market_types', label: 'Market types' },
-    num('events', 'Events'),
-    num('market_hours', 'Market hours'),
-    num('net_selected', 'Net selected'),
-    num('edge_per_set_median', 'Edge/set median'),
-    num('edge_per_set_p90', 'Edge/set p90'),
-    num('net_sum', 'Net sum'),
-    num('net_per_market_hour', 'Net / market h'),
-    num('executed_sum', 'Executed sum'),
-    num('executed_per_market_hour', 'Executed / market h'),
-    num('executed_unknown', 'Executed unknown'),
-    num('settlement_review_net', 'Review episodes'),
-    num('settlement_review_net_sum', 'Review net sum'),
-    num('gross_selected', 'Gross selected'),
-    num('disagreement_h', 'Disagreement h'),
-  ];
   return (
     <section aria-label="Edge by period" data-testid="agg-edge">
-      <h2>Edge by period</h2>
+      <SectionIntro section="period" />
       {view.error ? (
         <ViewError error={view.error} />
       ) : !view.data ? (
@@ -467,19 +502,20 @@ function EdgePanel(props: {
       ) : (
         <>
           <p className="muted small">
-            Selected net episodes per {filters.period}. An empty period shows
-            zero counts; its medians are dashes (no episodes), not missing rows.
+            Showing {filters.period === 'week' ? 'weeks' : 'days'}; switch with
+            the Period filter. An empty period shows zero counts; its medians
+            are dashes (no episodes), not missing rows.
           </p>
           <Notes doc={view.data} />
           {rows.length > 0 && (
             <>
               <AggregatesChart
-                title="Edge per set, median"
+                title="Edge per set, median (USD)"
                 labels={charts.labels}
                 series={charts.edge}
               />
               <AggregatesChart
-                title="Net per market hour"
+                title="Net profit per market hour (USD)"
                 labels={charts.labels}
                 series={charts.hour}
               />
@@ -493,11 +529,12 @@ function EdgePanel(props: {
           )}
           <DataTable
             label="Edge by period"
-            columns={columns}
+            columns={PERIOD_COLUMNS}
             rows={rows}
             rowKey={(r) => `${r.period_kind}|${r.period}|${r.market_types}`}
             limit={500}
           />
+          <ColumnGuide columns={PERIOD_COLUMNS} name="Edge by period" />
         </>
       )}
     </section>
@@ -521,46 +558,16 @@ function DurationPanel(props: {
         if (typeof s.threshold_ms === 'number') out.add(s.threshold_ms);
     return [...out].sort((a, b) => a - b);
   }, [view.data]);
-  const entry = (r: Row, t: number) =>
-    ((r.share_ge as Row[] | undefined) ?? []).find((s) => s.threshold_ms === t);
-  const columns: Column[] = [
-    { key: 'venue_pair', label: 'Venue pair' },
-    { key: 'lens', label: 'Lens' },
-    { key: 'kind', label: 'Kind' },
-    num('episodes', 'Episodes'),
-    num('duration_median_s', 'Median s'),
-    num('duration_p75_s', 'p75 s'),
-    num('duration_p90_s', 'p90 s'),
-    num('duration_p99_s', 'p99 s'),
-    num('duration_max_s', 'Max s'),
-    ...thresholds.map(
-      (t): Column => ({
-        key: `share_ge_${t}`,
-        label: `≥ ${t >= 1000 ? `${t / 1000} s` : `${t} ms`}`,
-        share: true,
-        get: (r) => entry(r, t)?.share ?? null,
-        title: (r) => {
-          const e = entry(r, t);
-          return typeof e?.share_exact === 'string' ? e.share_exact : undefined;
-        },
-      }),
-    ),
-    num('censored_share', 'Censored', true),
-    num('pair_hours', 'Pair hours'),
-  ];
+  const columns = useMemo(() => durationColumns(thresholds), [thresholds]);
   return (
     <section aria-label="Disagreement duration" data-testid="agg-duration">
-      <h2>Disagreement duration by venue pair</h2>
+      <SectionIntro section="duration" />
       {view.error ? (
         <ViewError error={view.error} />
       ) : !view.data ? (
         <div className="empty-state">Loading…</div>
       ) : (
         <>
-          <p className="muted small">
-            Share of selected episodes lasting at least each threshold. Censored
-            durations are lower bounds.
-          </p>
           <Notes doc={view.data} />
           <DataTable
             label="Disagreement duration"
@@ -568,6 +575,7 @@ function DurationPanel(props: {
             rows={rows}
             rowKey={(r) => `${r.venue_pair}|${r.lens}|${r.kind}`}
           />
+          <ColumnGuide columns={columns} name="Disagreement duration" />
         </>
       )}
     </section>
@@ -597,6 +605,7 @@ function FilterBar(props: {
   const kinds = distinct(duration.data?.rows ?? [], 'kind');
   const select = (
     label: string,
+    field: string,
     value: string | null,
     options: string[],
     set: (v: string | null) => void,
@@ -605,9 +614,13 @@ function FilterBar(props: {
       {label}{' '}
       <select value={value ?? ''} onChange={(e) => set(e.target.value || null)}>
         <option value="">All</option>
-        {value !== null && !options.includes(value) && <option>{value}</option>}
+        {value !== null && !options.includes(value) && (
+          <option value={value}>{filterLabel(field, value)}</option>
+        )}
         {options.map((o) => (
-          <option key={o}>{o}</option>
+          <option key={o} value={o}>
+            {filterLabel(field, o)}
+          </option>
         ))}
       </select>
     </label>
@@ -618,7 +631,7 @@ function FilterBar(props: {
       role="group"
       aria-label="Aggregate filters"
     >
-      {select('Game', filters.game, games, (game) => change({ game }))}
+      {select('Game', 'game', filters.game, games, (game) => change({ game }))}
       <label>
         Market types{' '}
         <select
@@ -630,16 +643,22 @@ function FilterBar(props: {
           }
         >
           {types.map((t) => (
-            <option key={t}>{t}</option>
+            <option key={t} value={t}>
+              {filterLabel('types', t)}
+            </option>
           ))}
         </select>
       </label>
-      {select('Venue pair', filters.pair, pairs, (pair) => change({ pair }))}
-      {select('Relation', filters.relation, relations, (relation) =>
+      {select('Venue pair', 'pair', filters.pair, pairs, (pair) =>
+        change({ pair }),
+      )}
+      {select('Relation', 'relation', filters.relation, relations, (relation) =>
         change({ relation }),
       )}
-      {select('Lens', filters.lens, lenses, (lens) => change({ lens }))}
-      {select('Kind', filters.kind, kinds, (kind) => change({ kind }))}
+      {select('Strategy', 'lens', filters.lens, lenses, (lens) =>
+        change({ lens }),
+      )}
+      {select('Kind', 'kind', filters.kind, kinds, (kind) => change({ kind }))}
       <label>
         Period{' '}
         <select
@@ -693,6 +712,7 @@ export function AggregatesTab() {
     return (
       <div className="empty-state">Loading and verifying the aggregates…</div>
     );
+  const section = parseAggSection(params);
   return (
     <>
       <CoveragePanel aggregates={aggregates.data} />
@@ -701,9 +721,38 @@ export function AggregatesTab() {
         filters={filters}
         change={change}
       />
-      <SiblingPanel aggregates={aggregates.data} filters={filters} />
-      <EdgePanel aggregates={aggregates.data} filters={filters} />
-      <DurationPanel aggregates={aggregates.data} filters={filters} />
+      <div
+        className="agg-switch"
+        role="group"
+        aria-label="Aggregate section"
+        data-testid="agg-switch"
+      >
+        {AGG_SECTIONS.map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={s === section}
+            className={s === section ? 'on' : undefined}
+            onClick={() =>
+              setParams(withAggSection(params, s), { replace: true })
+            }
+          >
+            {SECTION_COPY[s].label}
+          </button>
+        ))}
+      </div>
+      {section === 'classes' && (
+        <ClassesPanel aggregates={aggregates.data} filters={filters} />
+      )}
+      {section === 'pairs' && (
+        <PairsPanel aggregates={aggregates.data} filters={filters} />
+      )}
+      {section === 'period' && (
+        <PeriodPanel aggregates={aggregates.data} filters={filters} />
+      )}
+      {section === 'duration' && (
+        <DurationPanel aggregates={aggregates.data} filters={filters} />
+      )}
     </>
   );
 }
