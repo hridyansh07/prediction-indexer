@@ -380,11 +380,60 @@ Rules for using the selection:
   (string or `null`) and `x` (float or `null`, display only). Seconds are
   ns/10⁹, hours ns/3.6×10¹², both exact.
 
+### 5.1 Decided times and episode phase (aggregate/facts/extractor version 2)
+
+These are retrospective quote-based tags, not official settlement or game-state
+facts. They do not change selection, `settlement_review`, or any existing view's
+numbers. Extraction streams committed profile `transitions.ndjson(.zst)` through
+`Files(...).lines("transitions.ndjson")`, using `profile_tables` for each book's
+`price_scale` and `market_id`. Retained transition state is bounded per book.
+
+- Consider only `type: top`, `validity: usable` rows with at least one side.
+  Midpoint is the exact Fraction mean of present bid/ask prices, each scaled by
+  10^price_scale. A midpoint ≥ `decided.high` or ≤ `decided.low` is extreme,
+  including equality and one-sided quotes.
+- A book's decided time starts its **final run** of extreme considered rows.
+  A non-extreme considered row resets it. Unusable rows, non-top rows and rows
+  with neither side are ignored, including between scopes. A final
+  non-extreme considered row leaves the book undecided.
+- `markets.decided_ns` (nullable int64) is the minimum decided time of the
+  market's books. `markets.decided_state` is `decided`, `undecided` (considered
+  rows but no decided book), `no_quotes` (no considered rows), or
+  `profile_unavailable`.
+- `events.series_decided_ns` (nullable int64) is the minimum over markets
+  whose `market_type` is `series_moneyline`, across all venues.
+  `events.series_decided_state` is `decided`, `undecided` (series markets
+  exist but none decided, including no quotes), `no_series_market`, or
+  `profile_unavailable`. Events whose extraction fails retain no profile facts
+  and carry `profile_unavailable`.
+- `episodes.leg_decided_ns` is the minimum decided time over the distinct
+  market IDs in that episode's `episode_legs`, or null.
+  `seconds_to_series_decided_exact` is `(series_decided_ns − start_ns)/10⁹`
+  rendered as an exact string, or null without a series decided time.
+
+`episodes.phase`, using episode `start_ns`, has this precedence:
+
+1. `post_match`: series decided time is known and start ≥ series decided time.
+2. `after_leg_decided`: leg decided time is known and start ≥ leg decided time.
+3. `leg_deciding`: leg decided time is known and leg decided time − start ≤
+   `decided.deciding_window_ms` × 10⁶.
+4. `pre_match`: scheduled start is known and episode start is earlier.
+5. `in_play`: otherwise (also when scheduled start is unknown).
+6. `undetermined`: overrides the above only when the event profile is unavailable.
+
+The independent aggregate checker recomputes phase, leg decided time and exact
+series offset from the facts and configuration. The independent
+`scripts/research_decided_spotcheck.py VERSION_DIR KEY_DIR... --sample N --seed S
+[--bundle ID]` rederives book, market and series decided times from committed
+profiles without importing `replay.research.aggregate`; its JSON report lists
+every mismatch. Repeat `--bundle` to include specific bundles alongside a
+deterministic sample of ok events.
+
 ## 6. Views
 
 Each view is one canonical JSON document (`jsonio.dumps`) at
 `views/<view>.json`:
-`{view, view_version: 1, config_sha256, population, notes, rows}`. Rows are
+`{view, view_version: 2, config_sha256, population, notes, rows}`. Rows are
 sorted explicitly as stated. The site and any later tool read these documents;
 they never recompute them. Only events with `state` `ok` contribute
 episodes, markets and books.
@@ -513,11 +562,33 @@ spec and reconciled on run2 data. Where the text above was silent, both follow:
 - **Config hashes** are SHA-256 of the canonical `jsonio.dumps` of the loaded
   configuration.
 
+### 6.7 `edge_by_phase`: separate in-play spreads from post-match artifacts
+
+One row per `(lens, pairing_class, phase)` over selected **net** episodes,
+including settlement-review episodes. Sort ascending by those three keys,
+nulls last. There is no pooled `all` lens row.
+
+- `episodes`: all selected net episodes in the cell.
+- `net_sum`: unflagged net only; `settlement_review_episodes` and
+  `settlement_review_net_sum`: flagged count and net, reported separately.
+- `ref_executed_sum`: known reference execution over unflagged episodes,
+  following §3.5 (no-trade zero, unknown skipped; empty sum zero).
+- `median_edge_per_set` and `median_duration_ms`: medians over all selected net
+  episodes in the cell, including review; null edges skipped. Durations are
+  ns/10⁶, exact; censored durations remain lower bounds.
+
+Every statistic uses the `_exact` string plus display-float convention. The
+coverage view also carries `events_by_series_decided_state`, counting all
+events. The site exposes this view as its fifth section, **Edge by phase**
+(`ag_view=phase`), with the existing strategy/lens filter, column guide and
+definitions of all six phases. The checker independently recomputes this view.
+
 ## 7. Configuration: `configs/research_aggregates.json`
 
 ```json
 {
-  "aggregates_version": 1,
+  "aggregates_version": 2,
+  "decided": {"high": "0.97", "low": "0.03", "deciding_window_ms": 600000},
   "lenses": ["cross", "cover_cross", "cover_same", "multi", "complement"],
   "reference_probe": {"sizing": "edge", "confirm_ms": 500, "arrival_ms": 500,
                       "sequencing": "simultaneous"},
@@ -534,6 +605,10 @@ spec and reconciled on run2 data. Where the text above was silent, both follow:
 - Extraction rejects a reference setting outside a lens's committed probe
   policy, per lens, as a visible `lens` state; it never substitutes another
   cell.
+- `decided` is closed: `high` and `low` are finite decimal strings in [0, 1],
+  low < high; `deciding_window_ms` is a nonnegative integer. Changing it changes
+  the configuration identity and re-extracts fragments. Facts and extractor
+  versions are 2, so pre-phase fragments cannot be reused.
 
 ## 8. Bounds and resources
 

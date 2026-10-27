@@ -1,5 +1,6 @@
 {
-  "aggregates_version": 1,
+  "aggregates_version": 2,
+  "decided": {"high": "0.97", "low": "0.03", "deciding_window_ms": 600000},
   "lenses": ["cross", "cover_cross", "cover_same", "multi", "complement"],
   "reference_probe": {"sizing": "edge", "confirm_ms": 500, "arrival_ms": 500, "sequencing": "simultaneous"},
   "duration_thresholds_ms": [1000, 10000, 60000],

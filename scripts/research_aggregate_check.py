@@ -184,13 +184,15 @@ def desc_share_key(share):
 class Ep:
     __slots__ = ("bundle", "lens", "id", "kind", "start", "end", "dur", "censored", "legs_key",
                  "market_set", "venue_pair", "market_types", "review", "gap", "net", "qty", "edge",
-                 "ref_exec", "selected", "rank", "displaced", "ref_status")
+                 "ref_exec", "selected", "rank", "displaced", "ref_status", "pairing", "phase", "leg_decided",
+                 "seconds_to_series")
 
 
 EPISODE_COLUMNS = ["bundle_id", "lens", "episode_id", "kind", "start_ns", "end_ns", "duration_ns", "censored",
                    "legs_key", "market_set", "venue_pair", "market_types", "settlement_review",
                    "gap_gross_max_exact", "net_exact", "quantity_exact", "edge_per_set_exact",
-                   "ref_executed_exact", "selected", "selection_rank", "displaced_by", "ref_status"]
+                   "ref_executed_exact", "selected", "selection_rank", "displaced_by", "ref_status",
+                   "pairing_class", "phase", "leg_decided_ns", "seconds_to_series_decided_exact"]
 
 
 def load_episodes(path, ok_bundles):
@@ -229,6 +231,10 @@ def load_episodes(path, ok_bundles):
             e.displaced = d["displaced_by"][i]
             rs = d["ref_status"][i]
             e.ref_status = intern(rs) if rs is not None else None
+            e.pairing = d["pairing_class"][i]
+            e.phase = d["phase"][i]
+            e.leg_decided = d["leg_decided_ns"][i]
+            e.seconds_to_series = d["seconds_to_series_decided_exact"][i]
             eps.append(e)
     return eps
 
@@ -312,7 +318,8 @@ def load_data(root, manifest):
     d.cfg = manifest["config"]
     d.events = {}
     event_rows = read_table(fp["events"], ["bundle_id", "key_prefix", "state", "context_state", "game", "title",
-                                           "period_basis", "event_date", "event_week"])
+                                           "period_basis", "event_date", "event_week", "scheduled_start_ns",
+                                           "series_decided_ns", "series_decided_state"])
     for r in event_rows:
         d.events[r["bundle_id"]] = r
     d.all_events = event_rows
@@ -321,7 +328,12 @@ def load_data(root, manifest):
     d.lenses = [r for r in d.all_lenses if r["bundle_id"] in d.ok]
     d.books = [r for r in read_table(fp["books"], ["bundle_id", "profile_state"]) if r["bundle_id"] in d.ok]
     d.markets = [r for r in read_table(fp["markets"], ["bundle_id", "market_id", "market_type", "two_sided_ns",
-                                                       "availability_state"]) if r["bundle_id"] in d.ok]
+                                                       "availability_state", "decided_ns"]) if r["bundle_id"] in d.ok]
+    d.leg_markets = defaultdict(set)
+    for batch in pq.ParquetFile(fp["episode_legs"]).iter_batches(
+            columns=["bundle_id", "lens", "episode_id", "market_id"]):
+        for r in batch.to_pylist():
+            d.leg_markets[(r["bundle_id"], r["lens"], r["episode_id"])].add(r["market_id"])
     d.relations = [r for r in read_table(fp["relations"], ["bundle_id", "state"]) if r["bundle_id"] in d.ok]
     d.market_sets = [r for r in read_table(fp["market_sets"], ["bundle_id", "market_set", "market_types",
                                                                "venue_pair", "relations", "joint_usable_ns",
@@ -588,6 +600,26 @@ def build_views(d, manifest, version):
     dur_rows.sort(key=lambda r: (nullable_last(r["venue_pair"]), r["kind"], r["lens"] != "all", r["lens"]))
     views["disagreement_duration_by_venue_pair"] = dur_rows
 
+    # ---- edge by phase: independent loops over selected net facts
+    phase_groups = defaultdict(list)
+    for e in eps:
+        if e.kind == "net" and e.selected:
+            phase_groups[(e.lens, e.pairing, e.phase)].append(e)
+    phase_rows = []
+    for key in sorted(phase_groups, key=lambda k: tuple(nullable_last(v) for v in k)):
+        es = phase_groups[key]
+        clean = [e for e in es if not e.review]
+        flagged = [e for e in es if e.review]
+        row = dict(zip(("lens", "pairing_class", "phase"), key), episodes=len(es),
+                   settlement_review_episodes=len(flagged))
+        row.update(stat("net_sum", total(e.net for e in clean if e.net is not None)))
+        row.update(stat("settlement_review_net_sum", total(e.net for e in flagged if e.net is not None)))
+        row.update(stat("ref_executed_sum", total(e.ref_exec for e in clean if e.ref_exec is not None)))
+        row.update(stat("median_edge_per_set", median([e.edge for e in es if e.edge is not None])))
+        row.update(stat("median_duration_ms", median([Fraction(e.dur, 10**6) for e in es])))
+        phase_rows.append(row)
+    views["edge_by_phase"] = phase_rows
+
     # ---- coverage
     def count_map(values, name):
         return count_pairs([(v,) for v in values], (name,))
@@ -616,6 +648,7 @@ def build_views(d, manifest, version):
         sel_counts.setdefault(e.kind, [0, 0])[0 if e.selected else 1] += 1
     coverage = {
         "events_by_state": count_map([r["state"] for r in d.all_events], "state"),
+        "events_by_series_decided_state": count_map([r["series_decided_state"] for r in d.all_events], "series_decided_state"),
         "events_by_context_state": count_map([r["context_state"] for r in d.all_events], "context_state"),
         "events_by_period_basis": count_map([r["period_basis"] for r in d.all_events], "period_basis"),
         "lenses_by_state": count_pairs([(r["lens"], r["state"]) for r in d.all_lenses], ("lens", "state")),
@@ -767,6 +800,34 @@ def check_selection(d):
 
 # ---------------------------------------------------------------- main
 
+def check_phases(d):
+    markets = {(m["bundle_id"], m["market_id"]): m["decided_ns"] for m in d.markets}
+    mismatches = []
+    for e in d.eps:
+        event = d.events[e.bundle]
+        series = event["series_decided_ns"]
+        leg_times = [markets[(e.bundle, m)] for m in d.leg_markets[(e.bundle, e.lens, e.id)]
+                     if markets.get((e.bundle, m)) is not None]
+        leg = min(leg_times) if leg_times else None
+        if event["series_decided_state"] == "profile_unavailable":
+            phase = "undetermined"
+        elif series is not None and e.start >= series:
+            phase = "post_match"
+        elif leg is not None and e.start >= leg:
+            phase = "after_leg_decided"
+        elif leg is not None and leg - e.start <= d.cfg["decided"]["deciding_window_ms"] * 1_000_000:
+            phase = "leg_deciding"
+        elif event["scheduled_start_ns"] is not None and e.start < event["scheduled_start_ns"]:
+            phase = "pre_match"
+        else:
+            phase = "in_play"
+        seconds = None if series is None else fmt(Fraction(series - e.start, 10**9))
+        compare({"phase": phase, "leg_decided_ns": leg, "seconds_to_series_decided_exact": seconds},
+                {"phase": e.phase, "leg_decided_ns": e.leg_decided,
+                 "seconds_to_series_decided_exact": e.seconds_to_series}, f"{e.bundle}/{e.lens}/{e.id}", mismatches)
+    return summarize(mismatches)
+
+
 def write_json_atomic(path, doc):
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -778,7 +839,7 @@ def write_json_atomic(path, doc):
 
 
 VIEW_NAMES = ("sibling_pairs", "sibling_disagreement", "edge_by_period",
-              "disagreement_duration_by_venue_pair", "coverage")
+              "disagreement_duration_by_venue_pair", "edge_by_phase", "coverage")
 
 
 def main(argv=None):
@@ -812,7 +873,7 @@ def main(argv=None):
                 except ValueError as exc:
                     report["views"][name] = summarize([{"path": name, "expected": "valid JSON", "actual": str(exc)}])
                     continue
-                expected = {"view": name, "view_version": 1, "config_sha256": manifest.get("config_sha256"),
+                expected = {"view": name, "view_version": 2, "config_sha256": manifest.get("config_sha256"),
                             "rows": [] if name == "coverage" else views[name]}
                 if name == "coverage":
                     expected["coverage"] = coverage
@@ -823,6 +884,8 @@ def main(argv=None):
                 report["views"][name] = summarize(mismatches)
             report["views_unchecked"] = sorted(set(manifest.get("views") or {}) - set(VIEW_NAMES))
             report["facts_invariants"] = check_selection(d)
+            report["phases"] = check_phases(d)
+            ok = ok and report["phases"]["pass"]
         except Exception as exc:  # noqa: BLE001 - a crash is a failed check, visibly
             report["error"] = f"{type(exc).__name__}: {exc}"
             ok = False

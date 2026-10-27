@@ -185,3 +185,33 @@ site's Aggregates tab.
   recomputes them independently from the Parquet facts and writes `check.json`.
 - An event that fails a bound is a visible `extract_failed` row; the run exits 1.
 
+Aggregate version 2 also streams the profile's top quotes to find each market's
+decided time (the earliest book's final usable extreme-midpoint run). The event's
+series decided time is the earliest series-moneyline market, across venues.
+Defaults are midpoint ≥ 0.97 or ≤ 0.03 and a 10-minute leg-deciding window,
+configured by `decided` in `configs/research_aggregates.json`. Exact Fraction
+arithmetic includes one-sided quotes and threshold equality; unusable/no-side
+rows do not reset a run. Only per-book run state is retained during that pass.
+
+Episodes carry `phase`, `leg_decided_ns` and `seconds_to_series_decided_exact`.
+Phase precedence is post-match, after-leg-decided, leg-deciding, pre-match,
+in-play; only an unavailable profile gives undetermined. These are retrospective
+quote tags, not official match-end facts. Selection and the settlement-review
+flag are unchanged. `edge_by_phase` groups selected net by lens × pairing class
+× phase, with flagged net separate from unflagged net/execution; its medians and
+counts include review episodes. The site's **Edge by phase** section
+(`ag_view=phase`) reads the view, with a strategy filter and phase definitions.
+Coverage includes `events_by_series_decided_state`.
+
+`aggregate-check` independently recomputes episode phases from the facts as well
+as all views. For an independent streaming audit of the decided times themselves:
+
+```bash
+PYTHONPATH=. .venv/bin/python scripts/research_decided_spotcheck.py \
+    .bench/research/aggregates/<version> RESULTS/<key16> [...] \
+    --sample 40 --seed 7 [--bundle <bundle_id>]
+```
+
+It emits JSON with the checked bundles and all market/series mismatches, and
+exits 1 for any mismatch. Inputs are read-only. Aggregate version 2 writes new
+fragments and a new version; older aggregate versions remain untouched.

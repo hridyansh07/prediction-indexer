@@ -10,7 +10,8 @@ from replay.research.aggregate import facts, views
 
 H = 3_600_000_000_000
 S = 1_000_000_000
-CONFIG = {"aggregates_version": 1, "lenses": ["cross", "cover_cross", "cover_same", "multi", "complement"],
+CONFIG = {"aggregates_version": 2, "decided": {"high": "0.97", "low": "0.03", "deciding_window_ms": 600000},
+          "lenses": ["cross", "cover_cross", "cover_same", "multi", "complement"],
           "reference_probe": {"sizing": "edge", "confirm_ms": 500, "arrival_ms": 500, "sequencing": "simultaneous"},
           "duration_thresholds_ms": [1000, 10000, 60000], "top_pairs_per_class": 20,
           "percentiles": ["0.75", "0.9", "0.99"]}
@@ -44,6 +45,7 @@ def episode(bundle, lens, eid, kind, start, end, market_set, types, pair, select
     base = {"bundle_id": bundle, "lens": lens, "episode_id": eid, "kind": kind, "start_ns": start * S, "end_ns": end * S,
             "duration_ns": (end - start) * S, "censored": False, "market_set": market_set, "market_types": types,
             "venue_pair": pair, "selected": selected, "settlement_review": False,
+            "pairing_class": "mixed", "phase": "in_play",
             "event_date": "2026-01-05" if bundle == "b1" else "2026-01-06", "event_week": "2026-W02"}
     return merged(base, extra)
 
@@ -138,11 +140,11 @@ class ViewsTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_documents(self):
-        self.assertEqual(sorted(self.out), ["coverage", "disagreement_duration_by_venue_pair", "edge_by_period",
+        self.assertEqual(sorted(self.out), ["coverage", "disagreement_duration_by_venue_pair", "edge_by_period", "edge_by_phase",
                                             "sibling_disagreement", "sibling_pairs"])
         for name, document in self.out.items():
             self.assertEqual((document["view"], document["view_version"], document["config_sha256"]),
-                             (name, 1, "cfg"))
+                             (name, 2, "cfg"))
             self.assertEqual(document["population"], {
                 "inputs": [{"key_prefix": "k0", "corpus_key": "ck0", "bundles": 1},
                            {"key_prefix": "k1", "corpus_key": "ck1", "bundles": 2}],
@@ -151,6 +153,30 @@ class ViewsTest(unittest.TestCase):
                 "statement": views.STATEMENT})
             self.assertTrue(document["notes"])
         self.assertEqual(self.out["coverage"]["rows"], [])
+
+    def test_edge_by_phase(self):
+        self.assertEqual(self.out["edge_by_phase"]["rows"], [
+            merged({"lens": "complement", "pairing_class": "mixed", "phase": "in_play", "episodes": 1,
+                    "settlement_review_episodes": 0}, stat("net_sum", "1"), stat("settlement_review_net_sum", "0"),
+                   stat("ref_executed_sum", "0"), stat("median_edge_per_set", "0.05"), stat("median_duration_ms", "180000")),
+            merged({"lens": "cross", "pairing_class": "mixed", "phase": "in_play", "episodes": 3,
+                    "settlement_review_episodes": 1}, stat("net_sum", "5"), stat("settlement_review_net_sum", "0.5"),
+                   stat("ref_executed_sum", "3.5"), stat("median_edge_per_set", "0.03"), stat("median_duration_ms", "30000")),
+        ])
+
+    def test_phase_cells_keep_pairing_class_and_phase_distinct(self):
+        episodes = [{**e, **({"pairing_class": "map_winner"} if e["episode_id"] == "r1" else {}),
+                     **({"phase": "post_match"} if e["episode_id"] == "n3" else {})} for e in EPISODES]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_facts(tmp)
+            (Path(tmp) / "facts/episodes.parquet").write_bytes(facts.parquet_bytes(rows("episodes", *episodes)))
+            cells = views.build_views(Path(tmp), CORE)["edge_by_phase"]["rows"]
+        self.assertEqual([(r["lens"], r["pairing_class"], r["phase"], r["net_sum_exact"],
+                           r["settlement_review_net_sum_exact"]) for r in cells], [
+            ("complement", "mixed", "in_play", "1", "0"),
+            ("cross", "map_winner", "in_play", "3", "0"),
+            ("cross", "mixed", "in_play", "2", "0"),
+            ("cross", "mixed", "post_match", "0", "0.5")])
 
     def test_edge_by_period(self):
         def cell(kind, period, types, events, hours, nets, **kw):

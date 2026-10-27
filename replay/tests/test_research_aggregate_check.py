@@ -32,7 +32,8 @@ checker = _load("_test_research_aggregate_check", ROOT / "scripts" / "research_a
 
 VERSION = "v-test"
 CONFIG_SHA = "ab" * 32
-CONFIG = {"aggregates_version": 1, "lenses": ["cross", "complement"],
+CONFIG = {"aggregates_version": 2, "decided": {"high": "0.97", "low": "0.03", "deciding_window_ms": 600000},
+          "lenses": ["cross", "complement"],
           "reference_probe": {"sizing": "edge", "confirm_ms": 500, "arrival_ms": 500, "sequencing": "simultaneous"},
           "duration_thresholds_ms": [1000, 10000], "top_pairs_per_class": 2,
           "percentiles": ["0.75", "0.9", "0.99"]}
@@ -58,7 +59,8 @@ def x(plain, **exact):
 def ep(eid, lens, kind, start, end, legs, mset, vp, mt, **kw):
     base = dict(bundle_id="b1", lens=lens, episode_id=eid, kind=kind, start_ns=start, end_ns=end,
                 duration_ns=end - start, censored=False, legs_key=legs, market_set=mset, venue_pair=vp,
-                market_types=mt, settlement_review=False, selected=True, selection_rank=1)
+                market_types=mt, settlement_review=False, selected=True, selection_rank=1,
+                phase="in_play", pairing_class="series_moneyline")
     base.update(kw)
     return row("episodes", **base)
 
@@ -257,6 +259,7 @@ def duration_view():
 def coverage_doc():
     return {
         "events_by_state": [{"state": "extract_failed", "count": 1}, {"state": "ok", "count": 2}],
+        "events_by_series_decided_state": [{"series_decided_state": None, "count": 3}],
         "events_by_context_state": [{"context_state": "missing", "count": 1}, {"context_state": "ok", "count": 2}],
         "events_by_period_basis": [{"period_basis": "scheduled_start", "count": 2},
                                    {"period_basis": None, "count": 1}],
@@ -307,9 +310,16 @@ def write_version(base, edit_tables=None):
         manifest["facts"][name] = {"path": f"facts/{name}.parquet", "sha256": digest, "byte_length": size,
                                    "rows": table.num_rows}
     views = {"sibling_pairs": pairs_view(), "sibling_disagreement": classes_view(), "edge_by_period": period_view(),
+             "edge_by_phase": [
+                 x(dict(lens="complement", pairing_class="series_moneyline", phase="in_play", episodes=1,
+                        settlement_review_episodes=1), net_sum="0", settlement_review_net_sum="2",
+                   ref_executed_sum="0", median_edge_per_set="1/3", median_duration_ms="1000"),
+                 x(dict(lens="cross", pairing_class="series_moneyline", phase="in_play", episodes=2,
+                        settlement_review_episodes=0), net_sum="8", settlement_review_net_sum="0",
+                   ref_executed_sum="7", median_edge_per_set="0.1", median_duration_ms="4000")],
              "disagreement_duration_by_venue_pair": duration_view(), "coverage": []}
     for name, rows in views.items():
-        doc = {"view": name, "view_version": 1, "config_sha256": CONFIG_SHA, "population": population(),
+        doc = {"view": name, "view_version": 2, "config_sha256": CONFIG_SHA, "population": population(),
                "notes": ["n"], "rows": rows}
         if name == "coverage":
             doc["coverage"] = coverage_doc()
@@ -396,6 +406,20 @@ class AggregateCheckTests(unittest.TestCase):
         self.assertFalse(report["files"]["facts"]["episodes"]["pass"])
         self.assertTrue(report["files"]["facts"]["events"]["pass"])
         self.assertFalse(report["pass"])
+
+    def test_tampered_phase_is_recomputed_from_distinct_leg_markets(self):
+        def edit(t):
+            t["events"][0].update(series_decided_ns=2*S, series_decided_state="decided", scheduled_start_ns=100*S)
+            t["markets"][0].update(decided_ns=3*S, decided_state="decided")
+            for leg in range(2):
+                t["episode_legs"].append(row("episode_legs", bundle_id="b1", lens="cross", episode_id="n1",
+                                             leg=leg, market_id="m1"))
+        vd = write_version(self.tmp, edit)
+        code, report = self.check(vd)
+        self.assertEqual(code, 1)
+        mismatches = report["phases"]["mismatches"]
+        self.assertIn({"path": "b1/cross/n1.phase", "expected": "post_match", "actual": "in_play"}, mismatches)
+        self.assertIn({"path": "b1/cross/n1.leg_decided_ns", "expected": 3*S, "actual": None}, mismatches)
 
     def test_selection_conflict_is_reported(self):
         def both_selected(t):

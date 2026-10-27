@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 
 from replay.research.realism import exact_ratio
 
-VIEW_VERSION = 1
+VIEW_VERSION = 2
 NS_S = 10 ** 9
 NS_H = 36 * 10 ** 11
 SEP = "\x1f"
@@ -27,7 +27,7 @@ STATEMENT = ("Events selected by Targeter v2: at least two venues and at least U
 EPISODE_COLUMNS = (
     "bundle_id", "lens", "kind", "market_set", "market_types", "venue_pair", "start_ns", "end_ns", "duration_ns",
     "censored", "settlement_review", "gap_gross_max_exact", "net_exact", "edge_per_set_exact",
-    "ref_executed_exact", "selected", "event_date", "event_week")
+    "ref_executed_exact", "selected", "event_date", "event_week", "pairing_class", "phase")
 
 
 def _read(version_dir, name, columns):
@@ -423,7 +423,7 @@ def build_views(version_dir, manifest_core):
     config = manifest_core["config"]
     top_n = config["top_pairs_per_class"]
     events_all = _read(version_dir, "events", ("bundle_id", "state", "context_state", "game", "title", "event_date",
-                                              "event_week", "period_basis")).to_pylist()
+                                              "event_week", "period_basis", "series_decided_state")).to_pylist()
     ok_events = [e for e in events_all if e["state"] == "ok"]
     events = {e["bundle_id"]: e for e in ok_events}
     population = _population(manifest_core["inputs"], events_all, ok_events)
@@ -497,6 +497,7 @@ def build_views(version_dir, manifest_core):
 
     coverage = {
         "events_by_state": _counts(((e["state"],) for e in events_all), ["state"]),
+        "events_by_series_decided_state": _counts(((e["series_decided_state"],) for e in events_all), ["series_decided_state"]),
         "events_by_context_state": _counts(((e["context_state"],) for e in events_all), ["context_state"]),
         "events_by_period_basis": _counts(((e["period_basis"],) for e in events_all), ["period_basis"]),
         "lenses_by_state": _counts_col(_read(version_dir, "event_lenses", ("lens", "state")), ("lens", "state")),
@@ -524,6 +525,12 @@ def build_views(version_dir, manifest_core):
     ]
     pair_rows = [p[0] for p in pairs]
     return {
+        "edge_by_phase": document("edge_by_phase", _edge_by_phase(episodes), [
+            "Selected net episodes, including settlement review, grouped by lens, pairing class and phase.",
+            "Net and reference executed sums exclude settlement review; review count and net are reported separately.",
+            "Both medians include review episodes; censored durations are lower bounds.",
+            "Reference execution sums known values only; no-trade is zero and unknown is null, as in existing views.",
+            "Phase is a retrospective quote-based timing tag, not an official settlement or game-state fact."]),
         "sibling_pairs": document("sibling_pairs", pair_rows, common + [
             "longest_gross_s is the longest gross episode of the set, selected or not; gap_gross_max and "
             "gap_gross_median cover all gross episodes of the set.",
@@ -557,3 +564,35 @@ def build_views(version_dir, manifest_core):
 def require_bound(n):
     if n > MAX_EPISODES:
         raise ValueError(f"views: {n} episodes exceed the bound of {MAX_EPISODES}")
+
+
+def _edge_by_phase(episodes):
+    selected = episodes.filter(pc.and_(pc.equal(episodes["kind"], "net"), episodes["selected"]))
+    groups = {}
+    columns = ("lens", "pairing_class", "phase", "settlement_review", "net_exact", "ref_executed_exact",
+               "edge_per_set_exact", "duration_ns")
+    for lens, pairing, phase, review, net, executed, edge, duration in zip(
+            *(selected[c].to_pylist() for c in columns)):
+        group = groups.setdefault((lens, pairing, phase),
+                                  {"episodes": 0, "settlement_review_episodes": 0, "net": Fraction(0),
+                                   "review": Fraction(0), "executed": Fraction(0), "edges": [], "durations": []})
+        group["episodes"] += 1
+        group["settlement_review_episodes"] += bool(review)
+        if net is not None:
+            group["review" if review else "net"] += Fraction(net)
+        if not review and executed is not None:
+            group["executed"] += Fraction(executed)
+        if edge is not None:
+            group["edges"].append(Fraction(edge))
+        group["durations"].append(Fraction(duration, 10**6))
+    rows = []
+    for key, group in sorted(groups.items(), key=lambda item: tuple(_none_last(v) for v in item[0])):
+        row = dict(zip(("lens", "pairing_class", "phase"), key), episodes=group["episodes"],
+                   settlement_review_episodes=group["settlement_review_episodes"])
+        for name, value in (("net_sum", group["net"]), ("settlement_review_net_sum", group["review"]),
+                            ("ref_executed_sum", group["executed"]),
+                            ("median_edge_per_set", median(sorted(group["edges"]))),
+                            ("median_duration_ms", median(sorted(group["durations"])))):
+            _put(row, name, value)
+        rows.append(row)
+    return rows

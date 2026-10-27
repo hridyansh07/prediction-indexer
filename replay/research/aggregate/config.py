@@ -9,7 +9,7 @@ from pathlib import Path
 from replay.research.jsonio import ResearchError, dumps, require
 
 FIELDS = {"aggregates_version", "lenses", "reference_probe", "duration_thresholds_ms", "top_pairs_per_class",
-          "percentiles"}
+          "percentiles", "decided"}
 REFERENCE_FIELDS = {"sizing", "confirm_ms", "arrival_ms", "sequencing"}
 SEQUENCING = ("simultaneous", "slow_first")
 
@@ -34,8 +34,18 @@ def load(path, research_config):
 
 def validate(value, research_config):
     config = _closed(value, FIELDS, "aggregate config")
-    require(type(config["aggregates_version"]) is int and config["aggregates_version"] == 1,
-            "aggregates_version must be 1")
+    require(type(config["aggregates_version"]) is int and config["aggregates_version"] == 2,
+            "aggregates_version must be 2")
+    decided = _closed(config["decided"], {"high", "low", "deciding_window_ms"}, "decided")
+    for key in ("high", "low"):
+        require(type(decided[key]) is str, f"decided.{key} must be a decimal string")
+        try:
+            number = Decimal(decided[key])
+        except InvalidOperation as error:
+            raise ResearchError(f"decided.{key} must be a decimal string") from error
+        require(number.is_finite() and 0 <= number <= 1, f"decided.{key} must be in [0, 1]")
+    require(Decimal(decided["low"]) < Decimal(decided["high"]), "decided.low must be below high")
+    _integer(decided["deciding_window_ms"], "decided.deciding_window_ms", 0, 86_400_000_000)
     lenses = config["lenses"]
     require(type(lenses) is list and lenses and all(type(n) is str for n in lenses) and len(set(lenses)) == len(lenses),
             "lenses must be a nonempty list of distinct names")

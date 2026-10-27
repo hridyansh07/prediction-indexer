@@ -12,7 +12,7 @@ import io
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-FACTS_VERSION = 1
+FACTS_VERSION = 2
 
 _S, _I32, _I64, _B = pa.string(), pa.int32(), pa.int64(), pa.bool_()
 _STRS = pa.list_(pa.string())
@@ -26,6 +26,7 @@ SCHEMAS = {
         ("scheduled_start_ns", _I64), ("capture_start_ns", _I64), ("capture_end_ns", _I64),
         ("period_basis", _S), ("event_date", _S), ("event_week", _S),
         ("venues", _STRS), ("book_count", _I32),
+        ("series_decided_ns", _I64), ("series_decided_state", _S),
     ]),
     # §3.2 one row per (event, configured lens)
     "event_lenses": pa.schema([
@@ -43,6 +44,7 @@ SCHEMAS = {
     "markets": pa.schema([
         ("bundle_id", _S), ("market_id", _S), ("venue", _S), ("market_type", _S),
         ("two_sided_ns", _I64), ("usable_ns", _I64), ("availability_state", _S),
+        ("decided_ns", _I64), ("decided_state", _S),
     ]),
     # §3.4 one row per related claim pair in an event
     "relations": pa.schema([
@@ -61,6 +63,7 @@ SCHEMAS = {
         ("net_exact", _S), ("net", pa.float64()), ("net_unit", _S), ("quantity_exact", _S),
         ("edge_per_set_exact", _S), ("t10_value_exact", _S),
         ("event_date", _S), ("event_week", _S), ("seconds_from_scheduled_start_exact", _S),
+        ("phase", _S), ("leg_decided_ns", _I64), ("seconds_to_series_decided_exact", _S),
         ("ref_status", _S), ("ref_matched_sets_exact", _S), ("ref_decision_sets_exact", _S),
         ("ref_fill_ratio_exact", _S), ("ref_net_after_loss_exact", _S), ("ref_executed_exact", _S),
         ("selected", _B), ("selection_rank", _I32), ("displaced_by", _S),

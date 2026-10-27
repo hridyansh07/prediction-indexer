@@ -22,7 +22,7 @@ from replay.research.files import Files
 from replay.research.inputs import MAX_MESSAGE
 from replay.research.jsonio import ResearchError, dumps, require
 
-EXTRACT_VERSION = 1
+EXTRACT_VERSION = 2
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # ref_status -> what the reference probe says about execution (spec §3.5)
 NOTHING_TRADED = ("not_confirmed", "decision_untradeable", "empty")
@@ -56,6 +56,57 @@ def executed(status, net_after):
     if status in EXECUTED:
         return net_after
     return "0" if status in NOTHING_TRADED else None
+
+
+# ------------------------------------------------------------------ decided timing
+
+def book_decided(profile, books, config):
+    """Stream final extreme runs, retaining only (considered, run start) per book."""
+    high, low = Fraction(config["high"]), Fraction(config["low"])
+    scales = [10 ** int(b["price_scale"]) for b in books]
+    state = {i: (False, None) for i in range(len(books))}
+    for row in Files(profile).lines("transitions.ndjson"):
+        if row["type"] != "top" or row["validity"] != "usable":
+            continue
+        sides = [int(row[k][0]) for k in ("bid", "ask") if row[k] is not None]
+        if not sides:
+            continue
+        book = row["book"]
+        mid = Fraction(sum(sides), len(sides) * scales[book])
+        run = state[book][1]
+        state[book] = (True, (int(row["t_ns"]) if run is None else run)
+                       if mid >= high or mid <= low else None)
+    return state
+
+
+def market_decided(markets, books, state, *, available=True):
+    for market in markets:
+        members = [state.get(i, (False, None)) for i, book in enumerate(books)
+                   if book["market_id"] == market["market_id"]]
+        times = [run for _, run in members if run is not None]
+        market["decided_ns"] = min(times) if times else None
+        market["decided_state"] = ("profile_unavailable" if not available else "decided" if times else
+                                   "undecided" if any(seen for seen, _ in members) else "no_quotes")
+
+
+def series_decided(markets, *, available=True):
+    if not available:
+        return None, "profile_unavailable"
+    series_markets = [m for m in markets if m["market_type"] == "series_moneyline"]
+    times = [m["decided_ns"] for m in series_markets if m["decided_ns"] is not None]
+    return (min(times), "decided") if times else (None, "undecided" if series_markets else "no_series_market")
+
+
+def episode_phase(start, scheduled, series_ns, leg_ns, config, *, available=True):
+    if not available:
+        return "undetermined"
+    if series_ns is not None and start >= series_ns:
+        return "post_match"
+    if leg_ns is not None and start >= leg_ns:
+        return "after_leg_decided"
+    if leg_ns is not None and leg_ns - start <= config["deciding_window_ms"] * 10**6:
+        return "leg_deciding"
+    return "pre_match" if scheduled is not None and start < scheduled else "in_play"
 
 
 # ------------------------------------------------------------------ intervals
@@ -210,7 +261,8 @@ def _event_row(event, header, *, state, message, scheduled=None, capture=(None, 
             "title": header["title"], "participants": header["participants"], "scheduled_start_ns": scheduled,
             "capture_start_ns": capture[0], "capture_end_ns": capture[1], "period_basis": basis, "event_date": date,
             "event_week": week, "venues": None if books is None else sorted({b["venue"] for b in books}),
-            "book_count": None if books is None else len(books)}
+            "book_count": None if books is None else len(books),
+            "series_decided_ns": None, "series_decided_state": "profile_unavailable"}
 
 
 def _lens_rows(event, agg, *, note=None, failed=False, counts=None):
@@ -297,6 +349,9 @@ def _extract_ok(event, research, agg):
     rows["books"] = _book_rows(bundle, books, summary.get("books") or [])
     markets, usable = _market_rows(bundle, books, rows["books"], availability)
     rows["markets"] = markets
+    market_decided(markets, transition_books, book_decided(profile, transition_books, agg["decided"]))
+    decided_ns, decided_state = series_decided(markets)
+    rows["events"][0].update(series_decided_ns=decided_ns, series_decided_state=decided_state)
     rows["relations"], relation_lookup = relation_rows(bundle, context)
 
     market_types = {} if context is None else {m: v.get("market_type") for m, v in _markets(context).items()}
@@ -316,6 +371,19 @@ def _extract_ok(event, research, agg):
             continue
         counts[name] = _extract_lens(event, name, research["lenses"][name], agg, transition_books, ctx, budget, rows)
     rows["event_lenses"] = _lens_rows(event, agg, counts=counts)
+    market_times = {m["market_id"]: m["decided_ns"] for m in markets}
+    leg_times = {}
+    for leg in rows["episode_legs"]:
+        time = market_times.get(leg["market_id"])
+        if time is not None:
+            key = (leg["lens"], leg["episode_id"])
+            leg_times[key] = min(leg_times.get(key, time), time)
+    for episode in rows["episodes"]:
+        leg_ns = leg_times.get((episode["lens"], episode["episode_id"]))
+        episode.update(leg_decided_ns=leg_ns,
+                       phase=episode_phase(episode["start_ns"], scheduled, decided_ns, leg_ns, agg["decided"]),
+                       seconds_to_series_decided_exact=None if decided_ns is None else
+                       exact(Fraction(decided_ns - episode["start_ns"], 10**9)))
     select.select_episodes(rows["episodes"], agg["lenses"])
     rows["market_sets"] = _market_set_rows(bundle, rows["episodes"], ctx, usable, availability["state"])
     return rows
