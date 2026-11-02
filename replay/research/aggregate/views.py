@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 
 from replay.research.realism import exact_ratio
 
-VIEW_VERSION = 2
+VIEW_VERSION = 3
 NS_S = 10 ** 9
 NS_H = 36 * 10 ** 11
 SEP = "\x1f"
@@ -422,13 +422,33 @@ def build_views(version_dir, manifest_core):
     """The five view documents of §6 as ``{name: document}`` from ``version_dir/facts``."""
     config = manifest_core["config"]
     top_n = config["top_pairs_per_class"]
-    events_all = _read(version_dir, "events", ("bundle_id", "state", "context_state", "game", "title", "event_date",
-                                              "event_week", "period_basis", "series_decided_state")).to_pylist()
+    has_settlements = "event_settlements" in manifest_core.get("facts", {})
+    excluded = {}
+    if has_settlements:
+        excluded = {r["bundle_id"]: r["exclusion_reason"] for r in _read(
+            version_dir, "event_settlements", ("bundle_id", "excluded", "exclusion_reason")).to_pylist() if r["excluded"]}
+
+    def read(name, columns):
+        table = _read(version_dir, name, tuple(dict.fromkeys(("bundle_id", *columns))))
+        if excluded:
+            table = table.filter(pc.invert(pc.is_in(table["bundle_id"], value_set=pa.array(list(excluded)))))
+        return table.select(list(columns))
+
+    original_events = _read(version_dir, "events", ("bundle_id", "state", "context_state", "game", "title", "event_date",
+                                                   "event_week", "period_basis", "series_decided_state")).to_pylist()
+    events_all = [e for e in original_events if e["bundle_id"] not in excluded]
     ok_events = [e for e in events_all if e["state"] == "ok"]
     events = {e["bundle_id"]: e for e in ok_events}
-    population = _population(manifest_core["inputs"], events_all, ok_events)
+    inputs = manifest_core["inputs"]
+    population = _population(inputs["corpus"] if has_settlements else inputs, events_all, ok_events)
 
-    episodes_all = _read(version_dir, "episodes", EPISODE_COLUMNS + ("ref_status",))
+    columns = EPISODE_COLUMNS + ("ref_status",) + (("episode_id",) if has_settlements else ())
+    episodes_all = read("episodes", columns)
+    if has_settlements:
+        settled = read("episode_settlements", ("bundle_id", "lens", "episode_id", "settlement_state",
+                                               "actual_net_exact", "after_official_end"))
+        keys = ("bundle_id", "lens", "episode_id")
+        episodes_all = episodes_all.join(settled, keys=list(keys), join_type="left outer")
     require_bound(episodes_all.num_rows)
     coverage_episodes = {
         "by_kind_ref_status": _counts_col(episodes_all.select(["kind", "ref_status"]), ("kind", "ref_status")),
@@ -442,10 +462,10 @@ def build_views(version_dir, manifest_core):
 
     episodes = episodes_all.filter(pc.is_in(episodes_all["bundle_id"], value_set=pa.array(list(events), pa.string())))
     del episodes_all
-    market_sets = [m for m in _read(version_dir, "market_sets", (
+    market_sets = [m for m in read("market_sets", (
         "bundle_id", "market_set", "market_count", "market_types", "venue_pair", "relations", "joint_usable_ns",
         "joint_state")).to_pylist() if m["bundle_id"] in events]
-    markets_table = _read(version_dir, "markets", ("bundle_id", "market_type", "two_sided_ns", "availability_state"))
+    markets_table = read("markets", ("bundle_id", "market_type", "two_sided_ns", "availability_state"))
     markets = [m for m in markets_table.to_pylist() if m["bundle_id"] in events]
 
     joined = pc.binary_join_element_wise(episodes["bundle_id"], episodes["market_set"], SEP)
@@ -500,18 +520,25 @@ def build_views(version_dir, manifest_core):
         "events_by_series_decided_state": _counts(((e["series_decided_state"],) for e in events_all), ["series_decided_state"]),
         "events_by_context_state": _counts(((e["context_state"],) for e in events_all), ["context_state"]),
         "events_by_period_basis": _counts(((e["period_basis"],) for e in events_all), ["period_basis"]),
-        "lenses_by_state": _counts_col(_read(version_dir, "event_lenses", ("lens", "state")), ("lens", "state")),
-        "books_by_profile_state": _counts_col(_read(version_dir, "books", ("profile_state",)), ("profile_state",)),
+        "lenses_by_state": _counts_col(read("event_lenses", ("lens", "state")), ("lens", "state")),
+        "books_by_profile_state": _counts_col(read("books", ("profile_state",)), ("profile_state",)),
         "markets_by_availability_state": _counts_col(markets_table.select(["availability_state"]), ("availability_state",)),
-        "market_sets_by_joint_state": _counts_col(_read(version_dir, "market_sets", ("joint_state",)), ("joint_state",)),
+        "market_sets_by_joint_state": _counts_col(read("market_sets", ("joint_state",)), ("joint_state",)),
         "episodes_by_kind_ref_status": coverage_episodes["by_kind_ref_status"],
         "episodes_by_kind_selection": coverage_episodes["selection"],
-        "relations_by_state": _counts_col(_read(version_dir, "relations", ("state",)), ("state",)),
-        "superseded_by_state": _counts(((r.get("state") or "superseded",) for r in manifest_core.get("superseded", [])), ["state"]),
+        "relations_by_state": _counts_col(read("relations", ("state",)), ("state",)),
+        "superseded_by_state": _counts(((r.get("state") or "superseded",) for r in manifest_core.get("superseded", [])
+                                       if r.get("bundle_id") not in excluded), ["state"]),
     }
+    if has_settlements:
+        coverage["excluded_events"] = {
+            "counts_by_reason": _counts(((reason,) for reason in excluded.values()), ["reason"]),
+            "events": [{"bundle_id": e["bundle_id"], "title": e["title"], "reason": excluded[e["bundle_id"]]}
+                       for e in sorted(original_events, key=lambda e: e["bundle_id"]) if e["bundle_id"] in excluded]}
+        coverage["settlement_states"] = _counts_col(read("settlements", ("venue", "state")), ("venue", "state"))
 
     def document(name, rows, notes, **extra):
-        return {"view": name, "view_version": VIEW_VERSION, "config_sha256": manifest_core["config_sha256"],
+        return {"view": name, "view_version": VIEW_VERSION if has_settlements else 2, "config_sha256": manifest_core["config_sha256"],
                 "population": population, "notes": notes, "rows": rows, **extra}
 
     common = [
@@ -524,7 +551,7 @@ def build_views(version_dir, manifest_core):
         "Fractions and medians are exact; the float beside each *_exact is a display copy.",
     ]
     pair_rows = [p[0] for p in pairs]
-    return {
+    documents = {
         "edge_by_phase": document("edge_by_phase", _edge_by_phase(episodes), [
             "Selected net episodes, including settlement review, grouped by lens, pairing class and phase.",
             "Net and reference executed sums exclude settlement review; review count and net are reported separately.",
@@ -559,6 +586,16 @@ def build_views(version_dir, manifest_core):
             "Counts every event, lens, book, market, market set, episode and relation in the facts, not only ok events.",
             "A null key value means the fact column is null."], coverage=coverage),
     }
+    if has_settlements:
+        settlement_rows = _edge_by_settlement(episodes)
+        totals = {"episodes": sum(r["episodes"] for r in settlement_rows)}
+        for name in ("net_sum", "actual_net_sum", "ref_executed_sum"):
+            _put(totals, name, sum((Fraction(r[name + "_exact"]) for r in settlement_rows), Fraction(0)))
+        documents["edge_by_settlement"] = document("edge_by_settlement", settlement_rows, [
+            "Real exchange payouts; voided events are excluded. Official end is Kalshi's series close.",
+            "All selected net episodes, including review; actual net sums settled normal episodes only.",
+            "Late phases before the official end (or with no official end) are late_open."], totals=totals)
+    return documents
 
 
 def require_bound(n):
@@ -593,6 +630,52 @@ def _edge_by_phase(episodes):
                             ("ref_executed_sum", group["executed"]),
                             ("median_edge_per_set", median(sorted(group["edges"]))),
                             ("median_duration_ms", median(sorted(group["durations"])))):
+            _put(row, name, value)
+        rows.append(row)
+    if "actual_net_exact" in selected.column_names:
+        actuals = {}
+        for e in selected.select(["lens", "pairing_class", "phase", "settlement_review", "actual_net_exact",
+                                  "settlement_state"]).to_pylist():
+            sums = actuals.setdefault((e["lens"], e["pairing_class"], e["phase"]), [Fraction(0), Fraction(0)])
+            if e["settlement_state"] == "normal" and e["actual_net_exact"] is not None:
+                sums[bool(e["settlement_review"])] += Fraction(e["actual_net_exact"])
+        for row in rows:
+            sums = actuals[(row["lens"], row["pairing_class"], row["phase"])]
+            _put(row, "actual_net_sum", sums[0])
+            _put(row, "settlement_review_actual_net_sum", sums[1])
+    return rows
+
+
+def _edge_by_settlement(episodes):
+    selected = episodes.filter(pc.and_(pc.equal(episodes["kind"], "net"), episodes["selected"]))
+    groups = {}
+    columns = ("lens", "pairing_class", "phase", "after_official_end", "settlement_review", "settlement_state",
+               "net_exact", "actual_net_exact", "ref_executed_exact", "edge_per_set_exact", "duration_ns")
+    for lens, pairing, phase, after, review, state, net, actual, executed, edge, duration in zip(
+            *(selected[c].to_pylist() for c in columns)):
+        late = ("before_decided" if phase not in ("post_match", "after_leg_decided") else
+                "after_official_end" if after is True else "late_open")
+        g = groups.setdefault((lens, pairing, phase, late), {"episodes": 0, "settlement_review_episodes": 0,
+            "unsettled_episodes": 0, "net": Fraction(0), "actual": Fraction(0), "executed": Fraction(0),
+            "edges": [], "durations": []})
+        g["episodes"] += 1
+        g["settlement_review_episodes"] += bool(review)
+        g["unsettled_episodes"] += state == "unsettled"
+        g["net"] += Fraction(net) if net is not None else 0
+        g["executed"] += Fraction(executed) if executed is not None else 0
+        if state == "normal" and actual is not None:
+            g["actual"] += Fraction(actual)
+        if edge is not None:
+            g["edges"].append(Fraction(edge))
+        g["durations"].append(Fraction(duration, 10**6))
+    rows = []
+    for key, g in sorted(groups.items(), key=lambda item: tuple(_none_last(v) for v in item[0])):
+        row = dict(zip(("lens", "pairing_class", "phase", "late"), key))
+        for name in ("episodes", "settlement_review_episodes", "unsettled_episodes"):
+            row[name] = g[name]
+        for name, value in (("net_sum", g["net"]), ("actual_net_sum", g["actual"]), ("ref_executed_sum", g["executed"]),
+                            ("median_edge_per_set", median(sorted(g["edges"]))),
+                            ("median_duration_ms", median(sorted(g["durations"])))):
             _put(row, name, value)
         rows.append(row)
     return rows

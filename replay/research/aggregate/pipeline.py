@@ -195,9 +195,12 @@ def _verify_existing(target, staging):
             raise ResearchError(f"existing version {target.name} differs at {relative}; refusing to rewrite")
 
 
-def aggregate(key_dirs, out, research, agg, *, results_root, prefer_later=False, jobs=1, log=print):
+def aggregate(key_dirs, out, research, agg, *, results_root, prefer_later=False, jobs=1, log=print,
+              settlements=None):
     """Build into ``out``; return ``(version, failures, states)``. ``current.json`` is replaced last."""
     from replay.research.aggregate import views   # written alongside; imported lazily
+    from replay.research.aggregate import settlements as settlement_facts
+    normalized = settlement_facts.load(settlements) if settlements is not None else None
     results_root = builder.require_inside(results_root, key_dirs)
     key_dirs = [Path(key_dir).resolve() for key_dir in key_dirs]
     out = Path(out)
@@ -213,6 +216,9 @@ def aggregate(key_dirs, out, research, agg, *, results_root, prefer_later=False,
                 + (f" error={result['failed']['message']}" if result["failed"] else ""))
         failures = [(r["bundle_id"], r["failed"]["message"]) for r in results if r["failed"]]
         files = write_facts(staging, out, events, results)
+        if normalized is not None:
+            files.update(settlement_facts.write_facts(staging, normalized))
+            inputs = {"corpus": inputs, "settlements": normalized[2]}
         core = {"aggregates_manifest_version": MANIFEST_VERSION, "config": agg, "config_sha256": agg_sha,
                 "research_config_sha256": research_sha, "inputs": inputs, "superseded": superseded,
                 "fragments": {r["bundle_id"]: {"fragment_sha": r["fragment_sha"], "state": r["state"]}

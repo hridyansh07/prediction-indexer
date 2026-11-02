@@ -43,12 +43,17 @@ def main(argv=None):
     aggregate.add_argument("--research-config", type=Path, default=DEFAULT_CONFIG)
     aggregate.add_argument("--prefer-later", action="store_true")
     aggregate.add_argument("--jobs", type=int, default=1, help="extraction processes; output is identical for any N")
+    aggregate.add_argument("--settlements", type=Path, help="verified offline exchange settlement pull directory")
     check = commands.add_parser("aggregate-check", help="independently recompute an aggregate version's views")
     check.add_argument("version_dir", type=Path)
+    check.add_argument("--settlements", type=Path, help="raw pull required to independently check settlement facts")
     args = parser.parse_args(argv)
     if args.command == "aggregate-check":
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
-        return subprocess.run([sys.executable, str(CHECKER), str(args.version_dir)], env=env, cwd=ROOT).returncode
+        command = [sys.executable, str(CHECKER), str(args.version_dir)]
+        if args.settlements is not None:
+            command += ["--settlements", str(args.settlements)]
+        return subprocess.run(command, env=env, cwd=ROOT).returncode
     if args.command == "aggregate":
         return _aggregate(parser, args)
     args.key_dirs = [path.resolve() for path in args.key_dirs]
@@ -84,7 +89,7 @@ def _aggregate(parser, args):
         parser.error(str(error))
     version, failures, states = pipeline.aggregate(
         args.key_dirs, args.out, research, agg, results_root=args.results_root, prefer_later=args.prefer_later,
-        jobs=args.jobs, log=lambda line: print(line, file=sys.stderr))
+        jobs=args.jobs, log=lambda line: print(line, file=sys.stderr), settlements=args.settlements)
     print(json.dumps({"version": version, "out": str(args.out / version), "events_by_state": states,
                       "extract_failures": failures}, indent=1))
     return 1 if failures else 0

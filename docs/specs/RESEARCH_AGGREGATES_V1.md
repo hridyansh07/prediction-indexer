@@ -583,6 +583,123 @@ events. The site exposes this view as its fifth section, **Edge by phase**
 (`ag_view=phase`), with the existing strategy/lens filter, column guide and
 definitions of all six phases. The checker independently recomputes this view.
 
+### 6.8 Exchange settlements and voided-event exclusion (view version 3)
+
+`aggregate ... --settlements DIR` optionally adds exchange payouts after
+`write_facts`, streaming the written facts one event at a time. Extraction,
+`EXTRACT_VERSION`, `FACTS_VERSION` and fragment identities stay unchanged.
+Without this flag the version-2 output, including its version ID, is byte-identical.
+With it, documents use `view_version: 3` and three additive fact tables live in
+`facts/`; their schemas are owned by `aggregate/settlements.py`.
+
+#### Verified pull input
+
+The directory contains `manifest.ndjson`, every response it lists, and exactly
+one required `limitless-slugs.json` sidecar. Each manifest line records
+`{path, url, status, fetched_at_ns, sha256, bytes}`. Verify every file's hash and
+length before interpreting responses. Reject missing files, duplicate paths,
+unsafe paths and unlisted files; ignore `._*` and `.DS_Store`. Only status-200
+bodies are parsed. A market absent from every parsed response is `missing`.
+The sidecar is a JSON object mapping numeric Limitless market-ID strings to
+sorted lists of subscription-ID slug strings; missing or malformed sidecars
+fail the run. Settlement input is never modified.
+
+The manifest's `inputs` becomes `{corpus: <original inputs>, settlements:
+{manifest_sha256, sidecar_sha256, file_count}}`, with the response count as
+`file_count`. Both hashes bind the exact source bytes.
+
+#### Market normalization and leg payouts
+
+All payouts use exact Fractions; ISO UTC timestamps retain microseconds as
+integer nanoseconds.
+
+- **Kalshi**, keyed `kalshi:<ticker>`: `yes_value` is
+  `Fraction(settlement_value_dollars)`. State is `normal` for finalized/settled
+  markets with result yes/no and value 0 or 1; `void` for scalar results or
+  finalized/settled nonbinary values; otherwise `unsettled`. `close_time` is
+  `close_ns`; `settlement_ts` is `settled_ns`. A non-negated leg pays yes_value;
+  a negated leg pays 1 − yes_value, only when settled.
+- **Polymarket Gamma**, keyed `polymarket:<id>`: only closed markets with
+  `umaResolutionStatus: resolved` pay the exact `outcomePrices[i]` for
+  `clobTokenIds[i]` (both JSON-encoded lists). All binary prices mean `normal`;
+  any fractional price means `void`; unresolved markets are `unsettled`.
+  `closedTime` is `resolved_ns` only, never the match end. A leg identified by
+  `polymarket:<token>` pays that token's price.
+- **Limitless**, keyed `limitless:<id>`: RESOLVED with winningOutcomeIndex 0
+  or 1 is `normal`, otherwise `unsettled`. Record state only; the corpus has
+  no Limitless episode legs. Unknown leg payouts are null.
+
+#### Additive facts and exclusion
+
+- **`settlements`**, one row per written `(bundle, market)`:
+  `bundle_id`, `market_id`, `venue`, `market_type`, `state` (normal, void,
+  unsettled, missing), nullable `close_ns`, `settled_ns`, `resolved_ns`,
+  `yes_value_exact`, `prices` (exact strings in token order), `source_path`.
+- **`event_settlements`**, one row per event: `bundle_id`,
+  `official_end_ns`, `series_settlement`, `excluded`, `exclusion_reason`.
+  Official end is the minimum close_ns of the event's normal/void Kalshi
+  series_moneyline markets, else null. Series state is `no_series_market`
+  when none exist; `venues_disagree` when settled series markets include both
+  normal and void; `void` when every settled series market is void; `normal`
+  when all series markets are normal; otherwise `unsettled`.
+- **`episode_settlements`**, one row per episode, all lenses and kinds:
+  `bundle_id`, `lens`, `episode_id`, `settlement_state`, `payout_exact`,
+  `actual_net_exact`, `after_official_end`. State is void if any leg market
+  is void, otherwise unsettled if any payout is unknown, otherwise normal.
+  Payout is the sum of every leg's payout, null unless all are known.
+  Actual net is `net + (payout − 1) × quantity`, null unless all three inputs
+  are known. Covers can pay more than $1. After-official-end is start_ns ≥
+  official_end_ns, or null without an official end.
+
+Exclude a whole bundle when any series_moneyline market is void **or any
+episode_legs row is on a void market**, including unselected gross legs from
+any lens. Reason precedence is `series_voided` for series state void,
+`venues_disagree` for that series state, then `edge_on_voided_market`.
+No event IDs or venue-specific exceptions participate in this rule.
+
+Every existing view removes excluded bundles, including events, markets,
+episodes, denominators and coverage/population counts. Facts remain intact.
+Coverage adds `excluded_events: {counts_by_reason, events}` with a sorted
+`{bundle_id, title, reason}` list, and `settlement_states` (kept markets by
+venue × state).
+
+#### Settlement views and site
+
+`edge_by_settlement` groups kept selected net episodes, **including review**,
+by `(lens, pairing_class, phase, late)`, ascending with nulls last. Late is:
+
+- `before_decided`: phase is neither post_match nor after_leg_decided;
+- `late_open`: one of those phases, but after_official_end is not true;
+- `after_official_end`: one of those phases and after_official_end is true.
+
+Columns are `episodes`, `settlement_review_episodes`, all-episode `net_sum`,
+`actual_net_sum` over settled-normal episodes only, `unsettled_episodes`,
+all-episode `ref_executed_sum` (no-trade zero, unknown skipped),
+`median_edge_per_set` and `median_duration_ms`. Counts are integers; monetary
+statistics and medians use exact/display pairs. There is no pooled all-lens
+row. Document `totals` pools episode counts and the three monetary sums for
+the headline; the browser never derives money.
+
+`edge_by_phase` also adds normal-settlement `actual_net_sum` (unflagged) and
+`settlement_review_actual_net_sum` (flagged), preserving its separate columns.
+The site shows paper and **actual net (real payouts)** together, links the
+excluded-event count to the reason list, and exposes the sixth section as
+`ag_view=settlement`, with the lens filter, column guides and late definitions.
+These are modeled opportunities, not realized execution profits.
+
+`aggregate-check VERSION --settlements DIR` independently verifies the raw
+input, normalizes payouts, reconstructs all three tables and exclusions, and
+recomputes every filtered view without importing settlements.py or views.py.
+Offline tests cover contracts, tampering, required sidecars, negation, exclusion
+precedence, covers paying above $1, legacy byte identity and checker agreement.
+
+`scripts/research_settlements_pull.py FACTS_DIR RESULTS_ROOT OUT_DIR` is an
+explicit, separate public read-only pull with 1.2-second pacing and retry/backoff
+for 429/5xx. It refuses existing output directories, writes verbatim responses,
+their manifest and the required sidecar, and obtains Limitless slugs from bundle
+contexts' subscription_ids. Tests exercise only pure chunk/URL helpers; they
+never run the pull or contact exchanges.
+
 ## 7. Configuration: `configs/research_aggregates.json`
 
 ```json

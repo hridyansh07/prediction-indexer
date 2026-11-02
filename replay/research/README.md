@@ -215,3 +215,52 @@ PYTHONPATH=. .venv/bin/python scripts/research_decided_spotcheck.py \
 It emits JSON with the checked bundles and all market/series mismatches, and
 exits 1 for any mismatch. Inputs are read-only. Aggregate version 2 writes new
 fragments and a new version; older aggregate versions remain untouched.
+
+### Exchange payouts and voided events
+
+Add `--settlements PULL_DIR` to `aggregate` to reprice with real exchange
+payouts and exclude whole bundles with a voided series market or any recorded
+episode leg on a voided market, including unselected gross legs. Facts are
+preserved; all views and their denominators drop excluded events. Coverage
+lists every excluded event and reason, plus kept market counts by venue/state.
+The new facts are joined after extraction, so existing fragments are reused.
+Without the flag, output and version IDs remain byte-identical.
+
+```bash
+.venv/bin/python -m replay.research aggregate --prefer-later --results-root RESULTS \
+    RESULTS/<key16> [...] --out .bench/research/aggregates --settlements PULL_DIR
+.venv/bin/python -m replay.research aggregate-check .bench/research/aggregates/<version> \
+    --settlements PULL_DIR
+```
+
+The pull directory must contain `manifest.ndjson`, every listed response file,
+and the required `limitless-slugs.json` object (numeric market-ID strings mapped
+to sorted subscription-slug lists). Missing/malformed sidecars, missing or extra
+files, duplicate paths and hash/length mismatches fail validation. AppleDouble
+`._*` and `.DS_Store` are ignored. Only status-200 responses are interpreted.
+Both manifest and sidecar SHA-256 identities are recorded in `inputs.settlements`.
+The checker independently normalizes this same raw input and reconstructs the
+settlement tables and all filtered views.
+
+The separate public read-only pull command is:
+
+```bash
+.venv/bin/python scripts/research_settlements_pull.py FACTS_DIR RESULTS_ROOT NEW_OUT_DIR
+```
+
+It refuses an existing output directory, writes verbatim bodies with a manifest
+and the required sidecar, obtains Limitless slugs from context subscription_ids,
+and paces requests at 1.2 seconds with retry/backoff for 429/5xx. Aggregate and
+tests never invoke it; aggregation is fully offline against an existing pull.
+
+Settlement-enabled documents use view version 3. **Edge by settlement**
+(`ag_view=settlement`) groups selected net by lens × pairing class × phase ×
+late, including review episodes. Actual net is
+`net + (real payout per set − 1) × quantity`, summed only for settled-normal
+episodes; a cover can pay more than $1. The official end is the earliest settled
+Kalshi series-market close, never Polymarket's resolution timestamp. Late is
+`before_decided` outside post-match/after-leg-decided phases, otherwise
+`late_open` before/without an official end or `after_official_end` at/after it.
+Phase rows keep unflagged and review actual net separate. The site shows actual
+beside paper net and links to the excluded-event list. These are modeled
+opportunities, not claims of executed profit. Full definitions are in spec §6.8.

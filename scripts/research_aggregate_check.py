@@ -68,6 +68,8 @@ import json
 import math
 import os
 import sys
+import argparse
+from datetime import datetime, timezone
 from collections import defaultdict
 from fractions import Fraction
 from pathlib import Path
@@ -312,7 +314,7 @@ class Data:
     pass
 
 
-def load_data(root, manifest):
+def load_data(root, manifest, settlement_data=None):
     d = Data()
     fp = {name: root / e["path"] for name, e in manifest["facts"].items()}
     d.cfg = manifest["config"]
@@ -322,9 +324,15 @@ def load_data(root, manifest):
                                            "series_decided_ns", "series_decided_state"])
     for r in event_rows:
         d.events[r["bundle_id"]] = r
-    d.all_events = event_rows
+    d.settlement_data = settlement_data
+    d.original_events = event_rows
+    d.excluded = {} if settlement_data is None else {r["bundle_id"]: r["exclusion_reason"]
+                                                    for r in settlement_data["event_settlements"] if r["excluded"]}
+    d.events = {b: r for b, r in d.events.items() if b not in d.excluded}
+    d.all_events = [r for r in event_rows if r["bundle_id"] not in d.excluded]
     d.ok = {b for b, r in d.events.items() if r["state"] == "ok"}
     d.all_lenses = read_table(fp["event_lenses"], ["bundle_id", "lens", "state"])   # coverage counts every event
+    d.all_lenses = [r for r in d.all_lenses if r["bundle_id"] not in d.excluded]
     d.lenses = [r for r in d.all_lenses if r["bundle_id"] in d.ok]
     d.books = [r for r in read_table(fp["books"], ["bundle_id", "profile_state"]) if r["bundle_id"] in d.ok]
     d.markets = [r for r in read_table(fp["markets"], ["bundle_id", "market_id", "market_type", "two_sided_ns",
@@ -348,7 +356,8 @@ def population_expected(d, version, manifest):
     for r in d.all_events:
         states[r["state"]] += 1
     # The inputs are what discovery read per key directory, before the commit choice.
-    prefixes = {i["key_prefix"]: i["bundles"] for i in manifest.get("inputs") or []}
+    inputs = manifest.get("inputs") or []
+    prefixes = {i["key_prefix"]: i["bundles"] for i in (inputs["corpus"] if isinstance(inputs, dict) else inputs)}
     dates = sorted(r["event_date"] for r in d.events.values() if r["state"] == "ok" and r["event_date"])
     return {"version": version, "states": dict(states), "prefixes": dict(prefixes),
             "dates": (dates[0], dates[-1]) if dates else None}
@@ -601,6 +610,8 @@ def build_views(d, manifest, version):
     views["disagreement_duration_by_venue_pair"] = dur_rows
 
     # ---- edge by phase: independent loops over selected net facts
+    settled = {} if d.settlement_data is None else {
+        (r["bundle_id"], r["lens"], r["episode_id"]): r for r in d.settlement_data["episode_settlements"]}
     phase_groups = defaultdict(list)
     for e in eps:
         if e.kind == "net" and e.selected:
@@ -617,8 +628,37 @@ def build_views(d, manifest, version):
         row.update(stat("ref_executed_sum", total(e.ref_exec for e in clean if e.ref_exec is not None)))
         row.update(stat("median_edge_per_set", median([e.edge for e in es if e.edge is not None])))
         row.update(stat("median_duration_ms", median([Fraction(e.dur, 10**6) for e in es])))
+        if d.settlement_data is not None:
+            for name, subset in (("actual_net_sum", clean), ("settlement_review_actual_net_sum", flagged)):
+                values = [settled[(e.bundle, e.lens, e.id)] for e in subset]
+                row.update(stat(name, total(parse(r["actual_net_exact"]) for r in values
+                                           if r["settlement_state"] == "normal" and r["actual_net_exact"] is not None)))
         phase_rows.append(row)
     views["edge_by_phase"] = phase_rows
+    if d.settlement_data is not None:
+        groups = defaultdict(list)
+        for e in eps:
+            if e.kind != "net" or not e.selected:
+                continue
+            r = settled[(e.bundle, e.lens, e.id)]
+            late = "before_decided"
+            if e.phase in ("post_match", "after_leg_decided"):
+                late = "after_official_end" if r["after_official_end"] is True else "late_open"
+            groups[(e.lens, e.pairing, e.phase, late)].append((e, r))
+        rows = []
+        for key in sorted(groups, key=lambda k: tuple(nullable_last(v) for v in k)):
+            items = groups[key]
+            row = dict(zip(("lens", "pairing_class", "phase", "late"), key), episodes=len(items),
+                       settlement_review_episodes=sum(e.review for e, _ in items),
+                       unsettled_episodes=sum(r["settlement_state"] == "unsettled" for _, r in items))
+            row.update(stat("net_sum", total(e.net for e, _ in items if e.net is not None)))
+            row.update(stat("actual_net_sum", total(parse(r["actual_net_exact"]) for _, r in items
+                if r["settlement_state"] == "normal" and r["actual_net_exact"] is not None)))
+            row.update(stat("ref_executed_sum", total(e.ref_exec for e, _ in items if e.ref_exec is not None)))
+            row.update(stat("median_edge_per_set", median([e.edge for e, _ in items if e.edge is not None])))
+            row.update(stat("median_duration_ms", median([Fraction(e.dur, 10**6) for e, _ in items])))
+            rows.append(row)
+        views["edge_by_settlement"] = rows
 
     # ---- coverage
     def count_map(values, name):
@@ -642,8 +682,10 @@ def build_views(d, manifest, version):
             sup_states.append((v.get("state") or "superseded") if isinstance(v, dict) else v)
     else:
         for v in sup:
+            if isinstance(v, dict) and v.get("bundle_id") in d.excluded:
+                continue
             sup_states.append((v.get("state") or "superseded") if isinstance(v, dict) else v)
-    sel_counts = {"gross": [0, 0], "net": [0, 0]}
+    sel_counts = {} if d.settlement_data is not None else {"gross": [0, 0], "net": [0, 0]}
     for e in eps:
         sel_counts.setdefault(e.kind, [0, 0])[0 if e.selected else 1] += 1
     coverage = {
@@ -661,6 +703,13 @@ def build_views(d, manifest, version):
         "relations_by_state": count_map([r["state"] for r in d.relations], "state"),
         "superseded_by_state": count_map(sup_states, "state"),
     }
+    if d.settlement_data is not None:
+        coverage["excluded_events"] = {
+            "counts_by_reason": count_map(list(d.excluded.values()), "reason"),
+            "events": [{"bundle_id": r["bundle_id"], "title": r["title"], "reason": d.excluded[r["bundle_id"]]}
+                       for r in sorted(d.original_events, key=lambda r: r["bundle_id"]) if r["bundle_id"] in d.excluded]}
+        coverage["settlement_states"] = count_pairs([(r["venue"], r["state"])
+            for r in d.settlement_data["settlements"] if r["bundle_id"] not in d.excluded], ("venue", "state"))
     return views, coverage
 
 
@@ -800,6 +849,145 @@ def check_selection(d):
 
 # ---------------------------------------------------------------- main
 
+def settlement_check(root, manifest, pull):
+    """Independent raw normalization and joins; imports no aggregate implementation."""
+    if pull is None:
+        raise ValueError("--settlements DIR is required for this version")
+    pull = Path(pull)
+    side = json.loads((pull / "limitless-slugs.json").read_text())
+    if not isinstance(side, dict) or not all(k.isascii() and k.isdecimal() and isinstance(v, list)
+            and all(isinstance(s, str) for s in v) and v == sorted(v) for k, v in side.items()):
+        raise ValueError("malformed Limitless sidecar")
+    entries = [json.loads(line) for line in (pull / "manifest.ndjson").read_text().splitlines()]
+    paths = [e["path"] for e in entries]
+    actual_files = {p.relative_to(pull).as_posix() for p in pull.rglob("*") if p.is_file()
+                    and not any(x.startswith("._") or x == ".DS_Store" for x in p.relative_to(pull).parts)}
+    if len(set(paths)) != len(paths) or actual_files != set(paths) | {"manifest.ndjson", "limitless-slugs.json"}:
+        raise ValueError("settlement file inventory mismatch")
+    expected_input = {"manifest_sha256": sha256_file(pull / "manifest.ndjson")[0],
+                      "sidecar_sha256": sha256_file(pull / "limitless-slugs.json")[0], "file_count": len(entries)}
+    mismatches = []
+    compare(expected_input, manifest["inputs"]["settlements"], "inputs.settlements", mismatches)
+    market, token_values = {}, {}
+
+    def timestamp(s):
+        if not s:
+            return None
+        delta = datetime.fromisoformat(s.replace("Z", "+00:00")) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        return delta.days * 86400_000_000_000 + delta.seconds * 1_000_000_000 + delta.microseconds * 1000
+
+    for entry in entries:
+        rel = Path(entry["path"])
+        if rel.is_absolute() or ".." in rel.parts or any((pull.joinpath(*rel.parts[:i])).is_symlink()
+                                                       for i in range(1, len(rel.parts) + 1)):
+            raise ValueError("unsafe settlement path")
+        if sha256_file(pull / rel) != (entry["sha256"], entry["bytes"]):
+            raise ValueError("raw settlement identity mismatch: " + entry["path"])
+        if entry["status"] != 200:
+            continue
+        body = json.loads((pull / rel).read_text())
+        if "api.elections.kalshi.com/" in entry["url"]:
+            for item in body.get("markets", [body.get("market")]):
+                yes = None if item.get("settlement_value_dollars") in (None, "") else Fraction(item["settlement_value_dollars"])
+                state = "unsettled"
+                if item.get("result") == "scalar":
+                    state = "void"
+                elif item["status"] in ("finalized", "settled") and yes is not None:
+                    if yes not in (0, 1):
+                        state = "void"
+                    elif item.get("result") in ("yes", "no"):
+                        state = "normal"
+                mid = "kalshi:" + item["ticker"]
+                market[mid] = dict(state=state, close_ns=timestamp(item.get("close_time")),
+                                   settled_ns=timestamp(item.get("settlement_ts")),
+                                   yes_value_exact=None if yes is None else fmt(yes), source_path=entry["path"])
+                token_values[mid] = yes if state in ("normal", "void") else None
+        elif "gamma-api.polymarket.com/" in entry["url"]:
+            for item in body if isinstance(body, list) else [body]:
+                prices = list(map(Fraction, json.loads(item.get("outcomePrices") or "[]")))
+                tokens = json.loads(item.get("clobTokenIds") or "[]")
+                resolved = item.get("closed") is True and item.get("umaResolutionStatus") == "resolved"
+                if resolved and len(prices) != len(tokens):
+                    raise ValueError("resolved prices and tokens differ")
+                state = "unsettled" if not resolved else "void" if any(v not in (0, 1) for v in prices) else "normal"
+                market["polymarket:" + str(item["id"])] = dict(state=state, prices=list(map(fmt, prices)),
+                    resolved_ns=timestamp(item.get("closedTime")), source_path=entry["path"])
+                for token, price in zip(tokens, prices):
+                    token_values["polymarket:" + token] = price if resolved else None
+        elif "api.limitless.exchange/" in entry["url"]:
+            market["limitless:" + str(body["id"])] = dict(source_path=entry["path"], state="normal"
+                if body["status"] == "RESOLVED" and body.get("winningOutcomeIndex") in (0, 1) else "unsettled")
+        else:
+            raise ValueError("unknown settlement API")
+
+    def records(name):
+        for batch in pq.ParquetFile(root / "facts" / (name + ".parquet")).iter_batches():
+            yield from batch.to_pylist()
+
+    output = {name: [] for name in ("settlements", "event_settlements", "episode_settlements")}
+    by_bundle = defaultdict(list)
+    for m in records("markets"):
+        row = dict.fromkeys(("close_ns", "settled_ns", "resolved_ns", "yes_value_exact", "prices", "source_path"))
+        row.update({k: m[k] for k in ("bundle_id", "market_id", "venue", "market_type")})
+        row.update(market.get(m["market_id"], {"state": "missing"}))
+        output["settlements"].append(row)
+        by_bundle[m["bundle_id"]].append(row)
+    legs, void_bundles = defaultdict(list), set()
+    for leg in records("episode_legs"):
+        legs[(leg["bundle_id"], leg["lens"], leg["episode_id"])].append(leg)
+        if market.get(leg["market_id"], {}).get("state") == "void":
+            void_bundles.add(leg["bundle_id"])
+    ends = {}
+    for event in records("events"):
+        b = event["bundle_id"]
+        series = [m for m in by_bundle[b] if m["market_type"] == "series_moneyline"]
+        states = [m["state"] for m in series]
+        state = "unsettled"
+        if not series:
+            state = "no_series_market"
+        elif "void" in states:
+            state = "venues_disagree" if "normal" in states else "void"
+        elif all(s == "normal" for s in states):
+            state = "normal"
+        closes = [m["close_ns"] for m in series if m["venue"] == "kalshi" and m["state"] in ("normal", "void")
+                  and m["close_ns"] is not None]
+        ends[b] = min(closes) if closes else None
+        exclude = "void" in states or b in void_bundles
+        reason = None
+        if exclude:
+            reason = {"void": "series_voided", "venues_disagree": "venues_disagree"}.get(state, "edge_on_voided_market")
+        output["event_settlements"].append(dict(bundle_id=b, official_end_ns=ends[b], series_settlement=state,
+                                                excluded=exclude, exclusion_reason=reason))
+    for e in records("episodes"):
+        identity = {k: e[k] for k in ("bundle_id", "lens", "episode_id")}
+        ls = legs.pop((e["bundle_id"], e["lens"], e["episode_id"]), [])
+        values = []
+        for leg in ls:
+            v = token_values.get(leg["instrument"])
+            if leg["instrument"].startswith("kalshi:") and leg["negated"] and v is not None:
+                v = 1 - v
+            values.append(v)
+        paid = sum(values, Fraction(0)) if ls and None not in values else None
+        state = "normal" if paid is not None else "unsettled"
+        if any(market.get(l["market_id"], {}).get("state") == "void" for l in ls):
+            state = "void"
+        actual = None
+        if paid is not None and e["net_exact"] is not None and e["quantity_exact"] is not None:
+            actual = Fraction(e["net_exact"]) + (paid - 1) * Fraction(e["quantity_exact"])
+        end = ends[e["bundle_id"]]
+        output["episode_settlements"].append(dict(identity, settlement_state=state,
+            payout_exact=None if paid is None else fmt(paid), actual_net_exact=None if actual is None else fmt(actual),
+            after_official_end=None if end is None else e["start_ns"] >= end))
+    for name, expected in output.items():
+        count = 0
+        for count, actual in enumerate(records(name), 1):
+            if count <= len(expected):
+                compare(expected[count - 1], actual, f"{name}[{count-1}]", mismatches)
+        if count != len(expected):
+            mismatches.append(dict(path=name + ".length", expected=len(expected), actual=count))
+    return output, summarize(mismatches)
+
+
 def check_phases(d):
     markets = {(m["bundle_id"], m["market_id"]): m["decided_ns"] for m in d.markets}
     mismatches = []
@@ -843,13 +1031,25 @@ VIEW_NAMES = ("sibling_pairs", "sibling_disagreement", "edge_by_period",
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1:
-        print("usage: research_aggregate_check.py VERSION_DIR", file=sys.stderr)
-        return 2
-    root = Path(argv[0])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version_dir", type=Path)
+    parser.add_argument("--settlements", type=Path)
+    args = parser.parse_args(argv)
+    root = args.version_dir
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     schemas = load_schemas()
+    has_settlements = "event_settlements" in manifest["facts"]
+    if has_settlements:
+        import pyarrow as pa
+        for name, fields in {
+            "settlements": "bundle_id market_id venue market_type state close_ns settled_ns resolved_ns yes_value_exact prices source_path",
+            "event_settlements": "bundle_id official_end_ns series_settlement excluded exclusion_reason",
+            "episode_settlements": "bundle_id lens episode_id settlement_state payout_exact actual_net_exact after_official_end",
+        }.items():
+            schemas[name] = pa.schema([(f, pa.int64() if f.endswith("_ns") else pa.bool_()
+                if f in ("excluded", "after_official_end") else pa.list_(pa.string()) if f == "prices" else pa.string())
+                for f in fields.split()])
+    names = VIEW_NAMES + (("edge_by_settlement",) if has_settlements else ())
     report = {"check_version": 1, "views": {}, "files": verify_files(root, manifest, schemas)}
     facts_ok = all(v["pass"] for v in report["files"]["facts"].values())
     ok = report["files"]["pass"]
@@ -858,11 +1058,15 @@ def main(argv=None):
         ok = False
     else:
         try:
-            d = load_data(root, manifest)
+            settlement_data = None
+            if has_settlements:
+                settlement_data, report["settlements"] = settlement_check(root, manifest, args.settlements)
+                ok = ok and report["settlements"]["pass"]
+            d = load_data(root, manifest, settlement_data)
             version = root.name
             views, coverage = build_views(d, manifest, version)
             exp_pop = population_expected(d, version, manifest)
-            for name in VIEW_NAMES:
+            for name in names:
                 entry = (manifest.get("views") or {}).get(name)
                 if entry is None or not (root / entry["path"]).is_file():
                     report["views"][name] = summarize([{"path": name, "expected": "view present",
@@ -873,8 +1077,12 @@ def main(argv=None):
                 except ValueError as exc:
                     report["views"][name] = summarize([{"path": name, "expected": "valid JSON", "actual": str(exc)}])
                     continue
-                expected = {"view": name, "view_version": 2, "config_sha256": manifest.get("config_sha256"),
+                expected = {"view": name, "view_version": 3 if has_settlements else 2, "config_sha256": manifest.get("config_sha256"),
                             "rows": [] if name == "coverage" else views[name]}
+                if name == "edge_by_settlement":
+                    expected["totals"] = {"episodes": sum(r["episodes"] for r in views[name])}
+                    for metric in ("net_sum", "actual_net_sum", "ref_executed_sum"):
+                        expected["totals"].update(stat(metric, total(Fraction(r[metric + "_exact"]) for r in views[name])))
                 if name == "coverage":
                     expected["coverage"] = coverage
                 actual_cmp = {k: v for k, v in actual.items() if k not in ("population", "notes")}
@@ -882,14 +1090,14 @@ def main(argv=None):
                 compare(expected, actual_cmp, "", mismatches)
                 mismatches.extend(check_population(actual.get("population"), exp_pop))
                 report["views"][name] = summarize(mismatches)
-            report["views_unchecked"] = sorted(set(manifest.get("views") or {}) - set(VIEW_NAMES))
+            report["views_unchecked"] = sorted(set(manifest.get("views") or {}) - set(names))
             report["facts_invariants"] = check_selection(d)
             report["phases"] = check_phases(d)
             ok = ok and report["phases"]["pass"]
         except Exception as exc:  # noqa: BLE001 - a crash is a failed check, visibly
             report["error"] = f"{type(exc).__name__}: {exc}"
             ok = False
-        ok = ok and all(v["pass"] for v in report["views"].values()) and len(report["views"]) == len(VIEW_NAMES)
+        ok = ok and all(v["pass"] for v in report["views"].values()) and len(report["views"]) == len(names)
         ok = ok and report.get("facts_invariants", {}).get("pass", False) and "error" not in report
     report["pass"] = bool(ok)
     write_json_atomic(root / "check.json", report)
