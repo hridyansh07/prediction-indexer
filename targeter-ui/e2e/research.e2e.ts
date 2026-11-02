@@ -1236,6 +1236,10 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
     checks: [],
     problems: [],
   };
+  const aggregatePointer = readJson(path.join(AGGREGATES, 'current.json'));
+  const excludedEvents = readJson(
+    path.join(AGGREGATES, aggregatePointer.version, 'views/coverage.json'),
+  ).coverage.excluded_events.events;
   const page = await browser.newPage({
     viewport: { width: 1440, height: 1000 },
   });
@@ -1273,7 +1277,7 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
     (await page.locator('[data-testid="agg-siblings"]').count()) === 1 &&
       !new URL(page.url()).searchParams.has('ag_view'),
   );
-  // Switch through all five sections: each renders rows, a description, a
+  // Switch through all six sections: each renders rows, a description, a
   // column guide, and only that section is visible. The URL carries the choice.
   const sections: [string, string, string][] = [
     ['Sibling disagreement', 'agg-siblings', ''],
@@ -1281,6 +1285,7 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
     ['Edge by period', 'agg-edge', 'period'],
     ['Disagreement duration', 'agg-duration', 'duration'],
     ['Edge by phase', 'agg-phase', 'phase'],
+    ['Edge by settlement', 'agg-settlement', 'settlement'],
   ];
   for (const [label, panel, view] of sections) {
     await page
@@ -1308,6 +1313,7 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
               'agg-edge',
               'agg-duration',
               'agg-phase',
+              'agg-settlement',
             ]
               .filter((p) => p !== panel)
               .map((p) => `[data-testid="${p}"]`)
@@ -1355,7 +1361,70 @@ async function aggregatesPage(browser: Browser, events: Json): Promise<Report> {
         (await guide.locator('dt').count()) === 6,
       );
     }
+    if (panel === 'agg-settlement') {
+      check(
+        report,
+        'real-payout headline and all late definitions render',
+        (
+          await page
+            .locator('[data-testid="agg-settlement-headline"]')
+            .innerText()
+        ).includes('actual net (real payouts)') &&
+          (await page.locator('[data-testid="agg-late-guide"] dt').count()) ===
+            3,
+      );
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(OUTPUT, 'aggregates-settlement.png'),
+        fullPage: true,
+      });
+      await page.locator('a[href="#excluded-events"]').click();
+      check(
+        report,
+        'voided-event link opens the full reason list',
+        (await page
+          .locator('#excluded-events')
+          .evaluate((el) => (el as HTMLDetailsElement).open)) &&
+          (await page.locator('#excluded-events tbody tr').count()) ===
+            excludedEvents.length,
+      );
+      await page
+        .locator('#excluded-events')
+        .screenshot({ path: path.join(OUTPUT, 'aggregates-exclusions.png') });
+      await page.locator('#excluded-events summary').click();
+    }
   }
+  await page.goto(`${BASE}/research?ag_view=settlement&ag_lens=cover_same`);
+  await page.waitForSelector('[data-testid="agg-settlement"] tbody tr');
+  await page.reload();
+  await page.waitForSelector('[data-testid="agg-settlement"] tbody tr');
+  check(
+    report,
+    'settlement strategy deep link survives reload',
+    (
+      await page
+        .locator('[data-testid="agg-settlement"] tbody tr td:first-child')
+        .allTextContents()
+    ).every((text) => text === 'Same-venue implication cover'),
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: path.join(OUTPUT, 'aggregates-settlement-filtered.png'),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  check(
+    report,
+    'settlement page fits phone width',
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await page.screenshot({
+    path: path.join(OUTPUT, 'aggregates-settlement-phone.png'),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   // Deep-linked strategy filter survives reload and every phase row has that lens.
   await page.goto(`${BASE}/research?ag_view=phase&ag_lens=cover_same`);
   await page.waitForSelector('[data-testid="agg-phase"] tbody tr', {

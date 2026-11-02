@@ -157,7 +157,7 @@ const dur = (pair: string, lens: string, kind: string) => ({
 export function views(): Record<string, unknown> {
   const doc = (view: string, rows: unknown[], extra: object = {}) => ({
     view,
-    view_version: 2,
+    view_version: 3,
     config_sha256: CONFIG,
     population: POPULATION,
     notes: [`${view} note`],
@@ -241,6 +241,17 @@ export function views(): Record<string, unknown> {
     ),
     coverage: doc('coverage', [], {
       coverage: {
+        excluded_events: {
+          counts_by_reason: [{ reason: 'series_voided', count: 1 }],
+          events: [
+            {
+              bundle_id: 'voided',
+              title: 'Voided match',
+              reason: 'series_voided',
+            },
+          ],
+        },
+        settlement_states: [{ venue: 'kalshi', state: 'normal', count: 9 }],
         events_by_series_decided_state: [
           { series_decided_state: 'decided', count: 2 },
           { series_decided_state: 'undecided', count: 1 },
@@ -278,6 +289,10 @@ export function views(): Record<string, unknown> {
         episodes: 2,
         net_sum: 3,
         net_sum_exact: '3',
+        actual_net_sum: 4,
+        actual_net_sum_exact: '4',
+        settlement_review_actual_net_sum: 0,
+        settlement_review_actual_net_sum_exact: '0',
         settlement_review_episodes: 0,
         settlement_review_net_sum: 0,
         settlement_review_net_sum_exact: '0',
@@ -295,6 +310,10 @@ export function views(): Record<string, unknown> {
         episodes: 1,
         net_sum: 0,
         net_sum_exact: '0',
+        actual_net_sum: 0,
+        actual_net_sum_exact: '0',
+        settlement_review_actual_net_sum: 9,
+        settlement_review_actual_net_sum_exact: '9',
         settlement_review_episodes: 1,
         settlement_review_net_sum: 9,
         settlement_review_net_sum_exact: '9',
@@ -306,6 +325,60 @@ export function views(): Record<string, unknown> {
         median_duration_ms_exact: '60000',
       },
     ]),
+    edge_by_settlement: doc(
+      'edge_by_settlement',
+      [
+        {
+          lens: 'cross',
+          pairing_class: 'series_moneyline',
+          phase: 'in_play',
+          late: 'before_decided',
+          episodes: 2,
+          settlement_review_episodes: 0,
+          unsettled_episodes: 0,
+          net_sum: 3,
+          net_sum_exact: '3',
+          actual_net_sum: 4,
+          actual_net_sum_exact: '4',
+          ref_executed_sum: 2.5,
+          ref_executed_sum_exact: '2.5',
+          median_edge_per_set: 0.03,
+          median_edge_per_set_exact: '0.03',
+          median_duration_ms: 1500,
+          median_duration_ms_exact: '1500',
+        },
+        {
+          lens: 'cover_same',
+          pairing_class: 'map_winner+map_handicap',
+          phase: 'post_match',
+          late: 'late_open',
+          episodes: 1,
+          settlement_review_episodes: 1,
+          unsettled_episodes: 0,
+          net_sum: 9,
+          net_sum_exact: '9',
+          actual_net_sum: 9,
+          actual_net_sum_exact: '9',
+          ref_executed_sum: 0,
+          ref_executed_sum_exact: '0',
+          median_edge_per_set: 0.3,
+          median_edge_per_set_exact: '0.3',
+          median_duration_ms: 60000,
+          median_duration_ms_exact: '60000',
+        },
+      ],
+      {
+        totals: {
+          episodes: 3,
+          net_sum: 12,
+          net_sum_exact: '12',
+          actual_net_sum: 13,
+          actual_net_sum_exact: '13',
+          ref_executed_sum: 2.5,
+          ref_executed_sum_exact: '2.5',
+        },
+      },
+    ),
   };
 }
 

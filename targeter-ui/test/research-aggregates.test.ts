@@ -37,6 +37,8 @@ import {
   PERIOD_COLUMNS,
   PHASE_COLUMNS,
   PHASE_DEFINITIONS,
+  SETTLEMENT_COLUMNS,
+  LATE_DEFINITIONS,
   SECTION_COPY,
   TOP_PAIR_COLUMNS,
   coverageCards,
@@ -87,11 +89,12 @@ test('the loader verifies the manifest and every view against its identity', asy
       'edge_by_period',
       'disagreement_duration_by_venue_pair',
       'edge_by_phase',
+      'edge_by_settlement',
       'coverage',
     ] as const) {
       const doc = await loadView(fetchBytes, aggregates, name);
       assert.equal(doc.view, name);
-      assert.equal(doc.view_version, 2);
+      assert.equal(doc.view_version, 3);
     }
     const coverage = await loadView(fetchBytes, aggregates, 'coverage');
     assert.ok(
@@ -317,7 +320,7 @@ test('display formatting never alters the exact copy', () => {
 test('the active section lives in ag_view and the default is classes', () => {
   assert.deepEqual(
     [...AGG_SECTIONS],
-    ['classes', 'pairs', 'period', 'duration', 'phase'],
+    ['classes', 'pairs', 'period', 'duration', 'phase', 'settlement'],
   );
   assert.equal(parseAggSection(new URLSearchParams('')), 'classes');
   assert.equal(
@@ -404,6 +407,7 @@ test('every column of every section has an explanation', () => {
     period: PERIOD_COLUMNS,
     duration: durationColumns(thresholds),
     phase: PHASE_COLUMNS,
+    settlement: SETTLEMENT_COLUMNS,
     top: TOP_PAIR_COLUMNS,
   };
   for (const [name, columns] of Object.entries(sections)) {
@@ -460,6 +464,22 @@ test('phase view filters by strategy and review without recomputing money', () =
   ]);
   for (const definition of Object.values(PHASE_DEFINITIONS))
     assert.ok(definition.length > 30);
+});
+
+test('settlement view includes review money, exact payouts and every late definition', () => {
+  const rows = rowsOf('edge_by_settlement');
+  assert.deepEqual(filterRows(rows, { ...EMPTY_FILTERS, lens: 'cover_same' }), [
+    rows[1],
+  ]);
+  assert.equal(rows[1].net_sum_exact, '9');
+  assert.equal(rows[0].actual_net_sum_exact, '4');
+  for (const column of SETTLEMENT_COLUMNS) assert.ok(column.key in rows[0]);
+  assert.deepEqual(Object.keys(LATE_DEFINITIONS), [
+    'before_decided',
+    'late_open',
+    'after_official_end',
+  ]);
+  assert.match(SECTION_COPY.settlement.description, /Kalshi/);
 });
 
 test('the coverage cards and tables read the coverage document only', () => {

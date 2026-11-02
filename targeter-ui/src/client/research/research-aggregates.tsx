@@ -10,6 +10,9 @@ import {
   PERIOD_COLUMNS,
   PHASE_COLUMNS,
   PHASE_DEFINITIONS,
+  SETTLEMENT_COLUMNS,
+  LATE_DEFINITIONS,
+  formatMoney,
   SECTION_COPY,
   TOP_PAIR_COLUMNS,
   cellTitle,
@@ -106,7 +109,11 @@ function SectionIntro(props: { section: AggSection }) {
       <p className="agg-desc" data-testid="agg-desc">
         {SECTION_COPY[props.section].description}
       </p>
-      <p className="muted small agg-counted">{COUNTED_ONCE_NOTE}</p>
+      <p className="muted small agg-counted">
+        {props.section === 'settlement'
+          ? 'Counted once across all lenses. Review episodes are included here; voided events are excluded.'
+          : COUNTED_ONCE_NOTE}
+      </p>
     </>
   );
 }
@@ -264,6 +271,12 @@ const TOP_RENDER = { title: eventLink };
 
 function CoveragePanel(props: { aggregates: Aggregates }) {
   const view = useView(props.aggregates, 'coverage');
+  const settlement = useView(
+    props.aggregates,
+    'edge_by_settlement',
+    !!props.aggregates.manifest.views.edge_by_settlement,
+  );
+  const [showExcluded, setShowExcluded] = useState(false);
   if (view.error) return <ViewError error={view.error} />;
   if (!view.data) return <div className="empty-state">Loading coverage…</div>;
   const { population, coverage } = view.data;
@@ -277,9 +290,32 @@ function CoveragePanel(props: { aggregates: Aggregates }) {
   const inputs = Array.isArray(population?.inputs)
     ? (population.inputs as Row[])
     : [];
+  const excluded =
+    (coverage?.excluded_events as { events?: Row[] } | undefined)?.events ?? [];
   return (
     <section aria-label="About this data" data-testid="agg-coverage">
       <h2>About this data</h2>
+      {settlement.data?.totals && (
+        <p data-testid="agg-settlement-headline">
+          Paper net:{' '}
+          <strong title={String(settlement.data.totals.net_sum_exact)}>
+            {formatMoney(settlement.data.totals.net_sum)}
+          </strong>
+          {' · '}actual net (real payouts):{' '}
+          <strong title={String(settlement.data.totals.actual_net_sum_exact)}>
+            {formatMoney(settlement.data.totals.actual_net_sum)}
+          </strong>
+          {' · '}includes settlement review; modeled opportunity, not executed
+          profit
+        </p>
+      )}
+      {coverage?.excluded_events !== undefined && (
+        <p>
+          <a href="#excluded-events" onClick={() => setShowExcluded(true)}>
+            {excluded.length} events excluded (voided)
+          </a>
+        </p>
+      )}
       <div className="agg-cards">
         {cards.map((c) => (
           <div className="agg-card" key={c.key} title={c.title}>
@@ -301,6 +337,35 @@ function CoveragePanel(props: { aggregates: Aggregates }) {
         <p className="muted small" data-testid="agg-population">
           {statement}
         </p>
+      )}
+      {coverage?.excluded_events !== undefined && (
+        <details
+          id="excluded-events"
+          className="agg-details"
+          open={showExcluded}
+          onToggle={(e) => setShowExcluded(e.currentTarget.open)}
+          data-testid="agg-excluded-events"
+        >
+          <summary>Excluded events and reasons ({excluded.length})</summary>
+          <table className="agg-mini">
+            <thead>
+              <tr>
+                <th className="txt">Event</th>
+                <th className="txt">Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {excluded.map((row) => (
+                <tr key={String(row.bundle_id)}>
+                  <td className="txt">{eventLink(row)}</td>
+                  <td className="txt">
+                    {String(row.reason).replaceAll('_', ' ')}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       )}
       <details className="agg-details" data-testid="agg-coverage-details">
         <summary>Coverage details</summary>
@@ -627,6 +692,46 @@ function PhasePanel(props: {
   );
 }
 
+function SettlementPanel(props: {
+  aggregates: Aggregates;
+  filters: AggregateFilters;
+}) {
+  const view = useView(props.aggregates, 'edge_by_settlement');
+  const rows = useMemo(
+    () => filterRows(view.data?.rows ?? [], props.filters),
+    [view.data, props.filters],
+  );
+  return (
+    <section aria-label="Edge by settlement" data-testid="agg-settlement">
+      <SectionIntro section="settlement" />
+      {view.error ? (
+        <ViewError error={view.error} />
+      ) : !view.data ? (
+        <div className="empty-state">Loading…</div>
+      ) : (
+        <>
+          <Notes doc={view.data} />
+          <DataTable
+            label="Edge by settlement"
+            columns={SETTLEMENT_COLUMNS}
+            rows={rows}
+            rowKey={(r) => `${r.lens}|${r.pairing_class}|${r.phase}|${r.late}`}
+          />
+          <ColumnGuide columns={SETTLEMENT_COLUMNS} name="Edge by settlement" />
+          <dl className="agg-guide" data-testid="agg-late-guide">
+            {Object.entries(LATE_DEFINITIONS).map(([late, definition]) => (
+              <div key={late}>
+                <dt>{late.replaceAll('_', ' ')}</dt>
+                <dd>{definition}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </section>
+  );
+}
+
 // ------------------------------------------------------------------ filters
 
 function FilterBar(props: {
@@ -800,6 +905,9 @@ export function AggregatesTab() {
       )}
       {section === 'phase' && (
         <PhasePanel aggregates={aggregates.data} filters={filters} />
+      )}
+      {section === 'settlement' && (
+        <SettlementPanel aggregates={aggregates.data} filters={filters} />
       )}
     </>
   );

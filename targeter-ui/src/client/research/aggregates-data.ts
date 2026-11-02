@@ -23,7 +23,7 @@ export function useAggregates() {
   });
 }
 
-/** One verified view, including edge_by_phase; fetched on demand once per version. */
+/** One verified view (including settlement rows and headline totals), cached per version. */
 export function useView(
   aggregates: Aggregates | undefined,
   name: ViewName,

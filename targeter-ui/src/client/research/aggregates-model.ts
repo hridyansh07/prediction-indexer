@@ -13,6 +13,7 @@ export const VIEW_NAMES = [
   'edge_by_period',
   'disagreement_duration_by_venue_pair',
   'edge_by_phase',
+  'edge_by_settlement',
   'coverage',
 ] as const;
 export type ViewName = (typeof VIEW_NAMES)[number];
@@ -25,6 +26,7 @@ export interface ViewDocument {
   notes: unknown;
   rows: Row[];
   coverage?: Record<string, unknown>;
+  totals?: Row;
 }
 
 export interface AggregatesPointer {
@@ -152,7 +154,11 @@ export async function loadView(
   const doc = parseJson(bytes, path);
   if (!isRecord(doc) || doc.view !== name || !Array.isArray(doc.rows))
     throw new AggregatesUnavailable(`${path} is not the ${name} view`);
-  if (doc.view_version !== 1 && doc.view_version !== 2)
+  if (
+    doc.view_version !== 1 &&
+    doc.view_version !== 2 &&
+    doc.view_version !== 3
+  )
     throw new AggregatesUnavailable(
       `${path}: view_version ${String(doc.view_version)} is not supported`,
     );

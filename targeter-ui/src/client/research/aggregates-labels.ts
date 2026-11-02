@@ -620,15 +620,96 @@ export const PHASE_COLUMNS: Column[] = [
     'number',
     'Median selected-net lifetime in milliseconds, including review; censored durations are lower bounds.',
   ),
+  col(
+    'actual_net_sum',
+    'Actual net',
+    'money',
+    'Net repriced with real exchange payouts, settled normal unflagged episodes only (USD).',
+  ),
+  col(
+    'settlement_review_actual_net_sum',
+    'Review actual net',
+    'money',
+    'Real-payout net for settled normal review episodes, separate from unflagged actual net (USD).',
+  ),
 ];
 
-export type AggSection = 'classes' | 'pairs' | 'period' | 'duration' | 'phase';
+export const LATE_DEFINITIONS: Record<string, string> = {
+  before_decided:
+    'Neither post-match nor after-leg-decided; the late-phase condition has not been reached.',
+  late_open:
+    'Post-match or after-leg-decided, but before the official end or with no known official end.',
+  after_official_end:
+    'Post-match or after-leg-decided, starting at or after Kalshi’s series close.',
+};
+
+export const SETTLEMENT_COLUMNS: Column[] = [
+  ...PHASE_COLUMNS.slice(0, 3),
+  {
+    ...col(
+      'late',
+      'Late',
+      'text',
+      'Late-phase timing relative to the official end, Kalshi’s series close.',
+    ),
+    get: (r) => sentenceCase(String(r.late)),
+    title: (r) => LATE_DEFINITIONS[String(r.late)],
+  },
+  col(
+    'episodes',
+    'Episodes',
+    'count',
+    'All kept selected net episodes, including settlement review.',
+  ),
+  col(
+    'settlement_review_episodes',
+    'Review episodes',
+    'count',
+    'Flagged selected net episodes, included in every sum in this table when settled.',
+  ),
+  col(
+    'net_sum',
+    'Paper net',
+    'money',
+    'Recorded modeled net for all episodes in the row, including review (USD).',
+  ),
+  col(
+    'actual_net_sum',
+    'Actual net',
+    'money',
+    'Net plus (real payout per set minus $1) times quantity; settled normal episodes only, including review (USD).',
+  ),
+  col(
+    'unsettled_episodes',
+    'Unsettled',
+    'count',
+    'Episodes with an unknown leg payout; excluded from actual net, not paper net.',
+  ),
+  col(
+    'ref_executed_sum',
+    'Executed sum',
+    'money',
+    'Known modeled reference execution for all episodes, including review; no-trade is zero, unknown skipped (USD).',
+  ),
+  ...PHASE_COLUMNS.filter(
+    (c) => c.key === 'median_edge_per_set' || c.key === 'median_duration_ms',
+  ),
+];
+
+export type AggSection =
+  | 'classes'
+  | 'pairs'
+  | 'period'
+  | 'duration'
+  | 'phase'
+  | 'settlement';
 export const AGG_SECTIONS: readonly AggSection[] = [
   'classes',
   'pairs',
   'period',
   'duration',
   'phase',
+  'settlement',
 ];
 
 export const SECTION_COPY: Record<
@@ -664,6 +745,12 @@ export const SECTION_COPY: Record<
     heading: 'Edge by phase',
     description:
       'Separate in-play spreads from post-match artifacts. Each row groups selected net episodes by strategy, pairing class and timing at episode start. A book is decided at the start of its final usable extreme-midpoint quote run (default thresholds: at least 0.97 or at most 0.03); a market uses its earliest decided book, and the series uses its earliest decided moneyline market on any venue. This is retrospective quote evidence, not an official match-end time. Review money stays separate; counts and medians include review episodes.',
+  },
+  settlement: {
+    label: 'Edge by settlement',
+    heading: 'Edge by settlement',
+    description:
+      'Reprice selected net episodes with real exchange payouts rather than assuming every set pays $1. Voided matches are excluded, including events with any voided series market or a recorded episode leg on a voided market. The official match end is Kalshi’s series close, never Polymarket’s resolution time. Rows group strategy, pairing class, quote-based phase and late timing; review episodes are included in the paper, actual and modeled execution sums here. Actual net includes only settled normal episodes and is not a claim of executed profit.',
   },
 };
 
