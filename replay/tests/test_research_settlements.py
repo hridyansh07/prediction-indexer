@@ -117,7 +117,7 @@ class SettlementTests(unittest.TestCase):
         args = ([key], out, CONFIG, AGG)
         kwargs = dict(results_root=self.root, log=lambda _: None)
         version = pipeline.aggregate(*args, **kwargs)[0]
-        self.assertEqual(version, "60701376e1c4812a")  # measured on unchanged d8f42a5
+        self.assertEqual(version, "a5e61db471e6b5b1")  # d8f42a5 gave 60701376e1c4812a; EXTRACT_VERSION 3 changes only the fragment identity here
         directory = pull(self.root / "pull")
         new = pipeline.aggregate(*args, **kwargs, settlements=directory)[0]
         root = out / new

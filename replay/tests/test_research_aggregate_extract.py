@@ -387,8 +387,15 @@ class ExtractTest(unittest.TestCase):
         self.assertIsNone(extract.net_after_loss(None, "0.005"))
         self.assertEqual(extract.net_after_loss("1/3", "1/6"), "1/6")
         for status, want in (("filled", "7"), ("partial", "7"), ("not_confirmed", "0"), ("decision_untradeable", "0"),
-                             ("empty", "0"), ("unusable", None), ("censored", None)):
+                             ("unusable", None), ("censored", None)):
             self.assertEqual(extract.executed(status, "7"), want, status)
+
+    def test_an_empty_probe_charges_its_one_sided_leg_loss(self):
+        # `empty` means no complete set matched (EXECUTION_DELAY_V1 §2.5), not that
+        # nothing traded: a simultaneous probe can fill one leg and unwind it at a loss.
+        self.assertEqual(extract.executed("empty", "-0.004"), "-0.004")
+        self.assertEqual(extract.executed("empty", "0"), "0")
+        self.assertIsNone(extract.executed("empty", None))
 
     def test_reference_cell_missing_from_the_probe_policy_is_a_visible_lens_state(self):
         def thin(rows, ids):

@@ -283,9 +283,17 @@ Execution at the reference probe (§7), joined from `probes`:
 
 | `ref_status` | `ref_executed_exact` |
 |---|---|
-| `filled`, `partial` | `ref_net_after_loss_exact` |
-| `not_confirmed`, `decision_untradeable`, `empty` | `0` (nothing traded) |
+| `filled`, `partial`, `empty` | `ref_net_after_loss_exact` |
+| `not_confirmed`, `decision_untradeable` | `0` (nothing traded) |
 | `unusable`, `censored`, or no reference row | `null` (unknown) |
+
+`empty` means no complete set matched ([`EXECUTION_DELAY_V1.md`](EXECUTION_DELAY_V1.md)
+§2.5), not that nothing traded. A probe can fill one leg, match nothing, and unwind
+that leg at a loss, so an empty probe's value is its net after leg loss (`0` when
+nothing filled). Extractor version 2 counted it as `0`, which hid one-sided losses;
+extractor version 3 (`EXTRACT_VERSION = 3`) charges them. Because selection ranks by
+`ref_executed_exact` (§4), the change can also change which episode is selected.
+`unusable` stays unknown: the unusable leg's outcome is not modelled.
 
 Selection (§4): `selected`, `selection_rank`, `displaced_by`.
 

@@ -22,11 +22,12 @@ from replay.research.files import Files
 from replay.research.inputs import MAX_MESSAGE
 from replay.research.jsonio import ResearchError, dumps, require
 
-EXTRACT_VERSION = 2
+EXTRACT_VERSION = 3   # 3: an empty reference probe charges its one-sided leg loss
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # ref_status -> what the reference probe says about execution (spec §3.5)
-NOTHING_TRADED = ("not_confirmed", "decision_untradeable", "empty")
-EXECUTED = ("filled", "partial")
+# `empty` only means no complete set matched; one leg may still have filled and unwound.
+NOTHING_TRADED = ("not_confirmed", "decision_untradeable")
+EXECUTED = ("filled", "partial", "empty")
 FLIPPED = {"IMPLICATION": "REVERSE_IMPLICATION", "REVERSE_IMPLICATION": "IMPLICATION"}
 
 
