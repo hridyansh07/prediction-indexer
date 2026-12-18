@@ -192,23 +192,23 @@ fn materializes_verifies_and_idempotently_retries_kalshi_derivative() {
     // non-fault event wire bytes remain covered by conformance tests.
     assert_eq!(
         first.derivative.manifest.events.logical.sha256.as_hex(),
-        "9dcb96748b4c522eefe76cba731814fd4746a68145cb9cd7da25a021a8bc8b83"
+        "8158432b0b64bf6f24c77861c609df4ddbc68bcb0baa690addd70bc740b4bca3"
     );
     assert_eq!(first.derivative.manifest.events.logical.byte_length, 2340);
     assert_eq!(first.derivative.manifest.events.logical.line_count, 3);
     assert_eq!(
         first.derivative.manifest.rejects.logical.sha256.as_hex(),
-        "9e4f1e9ded58bf524d3d2d90c66578c7de833c7bec1e927bd71cf240b8a3c46b"
+        "7fa492702db65f9a46933143d15d168c73f013fa0da8960bda183de188589bb4"
     );
     assert_eq!(first.derivative.manifest.rejects.logical.byte_length, 2113);
     assert_eq!(first.derivative.manifest.rejects.logical.line_count, 2);
     assert_eq!(
         first.derivative.pin.derivative_address,
-        "861eb7e6965b011b9c765acb70391794a060a109d31d999ab7d9f92dfd0f2d94"
+        "4a8b46604d0a0c805910f6b480eb96034046b3e8c879d073fa6cbda43e1b8237"
     );
     assert_eq!(
         first.derivative.pin.receipt_sha256.as_hex(),
-        "823a5f2d35bb8b334c4d4bc9e369e3941a816ee008e990b67dc75139eca54492"
+        "d485def65018149f50ed76c2cacee0de6fa4fa62bffcde4e68a190be3808d6c9"
     );
     let independently_verified = verify_derivative(&first.derivative.directory).unwrap();
     assert_eq!(independently_verified.pin, first.derivative.pin);

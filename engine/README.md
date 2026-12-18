@@ -72,12 +72,16 @@ resets only its key.
   `sending_ts_ms`, and an
   optional positive `id` echoing a `subscribe`/`get_snapshot` command. A `msg`
   with `market_id: ""` treats it as absent, and a snapshot with no level arrays
-  is a valid empty book (both orientations empty Fulls).
+  is a valid empty book (both orientations empty Fulls). Snapshot and delta
+  `msg` objects accept an optional nonnegative integer `clock` (live from
+  2026-12-18); it is validated and not interpreted.
 - Polymarket gives each outcome its own token: `polymarket:TOKEN_ID` instruments,
   all `Outcome` orientation. Token IDs are never collapsed to a condition ID and
   the NO token is never a `Complement` of the YES token. An exact empty
   `last_trade_price` is treated as absent; nonnumeric, null or wrong-type values
-  reject. Since the Nex matching engine (2026-12-14) the market channel sends an
+  reject. A `last_trade_price` with the exact empty `transaction_hash` (Nex
+  reports a match before it settles) is accepted with no settlement reference.
+  Since the Nex matching engine (2026-12-14) the market channel sends an
   exact empty `hash` on every `book` and every `price_changes` child; that empty
   string is absent state evidence (`snapshot_hash`/`book_hash` null), while any
   other value must still be a strict lowercase SHA-1 and a child `hash` remains a
@@ -90,7 +94,7 @@ resets only its key.
 - Limitless full books replace, never merge, and retain original ordering and
   provenance.
 
-Normalizer bundles: `prediction-indexer/kalshi-normalizer/v6`,
+Normalizer bundles: `prediction-indexer/kalshi-normalizer/v7`,
 `polymarket-normalizer/v5`, `limitless-normalizer/v3` (parser versions in each
 module's `mod.rs`).
 

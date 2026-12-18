@@ -53,7 +53,7 @@ pub(crate) fn normalize_message(
         super::time::extract(kind, object.get("msg").and_then(Value::as_object), sent_ms);
     for code in annotation.diagnostics {
         eprintln!(
-            "kalshi-normalizer/v6: delivery_index={} message_type={kind} diagnostic={code}",
+            "kalshi-normalizer/v7: delivery_index={} message_type={kind} diagnostic={code}",
             envelope.delivery_index
         );
     }

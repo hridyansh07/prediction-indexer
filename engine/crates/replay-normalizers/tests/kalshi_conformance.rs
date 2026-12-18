@@ -89,6 +89,58 @@ fn sending_timestamp_does_not_reject_an_otherwise_valid_book_delivery() {
 }
 
 #[test]
+fn book_clock_is_accepted_on_deltas_and_every_snapshot_family() {
+    // Observed on the live feed from 2026-12-18: `msg.clock`, a nonnegative
+    // integer, on every orderbook_delta and orderbook_snapshot.
+    let mut delta: Value = serde_json::from_str(DELTA).unwrap();
+    delta["msg"]["clock"] = json!(143209377893_u64);
+    assert_eq!(
+        events(normalize(&sequenced(&delta.to_string(), "public_book", 3))).len(),
+        1
+    );
+    let mut fixed: Value = serde_json::from_str(SNAPSHOT).unwrap();
+    fixed["msg"]["clock"] = json!(143209376301_u64);
+    let legacy = json!({"type":"orderbook_snapshot","sid":2,"seq":2,
+        "msg":{"market_ticker":"KX-L","market_id":"id","yes":[[51,1]],"clock":0}});
+    let empty = json!({"type":"orderbook_snapshot","sid":2,"seq":2,
+        "msg":{"market_ticker":"KX-EMPTY","market_id":"id","clock":143209376333_u64}});
+    for snapshot in [fixed, legacy, empty] {
+        assert_eq!(
+            events(normalize(&sequenced(
+                &snapshot.to_string(),
+                "public_book",
+                2
+            )))
+            .len(),
+            2,
+            "{snapshot}"
+        );
+    }
+}
+
+#[test]
+fn book_clock_is_strictly_typed() {
+    for invalid in [json!(-1), json!("1"), json!(1.5), Value::Null] {
+        let mut delta: Value = serde_json::from_str(DELTA).unwrap();
+        delta["msg"]["clock"] = invalid.clone();
+        assert_eq!(
+            reject_code(normalize(&sequenced(&delta.to_string(), "public_book", 3))),
+            "invalid_clock"
+        );
+        let mut snapshot: Value = serde_json::from_str(SNAPSHOT).unwrap();
+        snapshot["msg"]["clock"] = invalid;
+        assert_eq!(
+            reject_code(normalize(&sequenced(
+                &snapshot.to_string(),
+                "public_book",
+                2
+            ))),
+            "invalid_clock"
+        );
+    }
+}
+
+#[test]
 fn sending_timestamp_is_accepted_on_every_supported_venue_message_type() {
     for (payload, stream, seq) in [
         (SNAPSHOT, "public_book", Some(2)),
@@ -461,7 +513,7 @@ fn multiply_invalid_messages_preserve_reject_precedence() {
 #[test]
 fn descriptor_is_versioned_and_config_changes_identity() {
     let default = Normalizer::new(Kalshi::default()).unwrap();
-    assert_eq!(PARSER_VERSION, 6);
+    assert_eq!(PARSER_VERSION, 7);
     let default_config = serde_json::to_vec(&json!({
         "schema_version": 2,
         "variables": {

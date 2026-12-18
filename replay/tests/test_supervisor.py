@@ -223,7 +223,7 @@ class BudgetTests(unittest.TestCase):
     def test_normalizer_hash_parity_and_closed_scale_binding(self):
         value = normalizer()
         value["venues"][0].update(
-            bundle_id="prediction-indexer/kalshi-normalizer/v6", parser_version=6
+            bundle_id="prediction-indexer/kalshi-normalizer/v7", parser_version=7
         )
         value["venues"][0]["config"]["variables"]["price_scale"]["value"] = 4
         value["venues"][0]["config"]["variables"]["quantity_scale"]["value"] = 2
@@ -240,11 +240,11 @@ class BudgetTests(unittest.TestCase):
         descriptor = s._normalizer_descriptor(value)
         self.assertEqual(
             descriptor["bundle_sha256"],
-            "0751f61709a61093cfff4aed770c826744681c6d6e519c1389505c3204c83b01",
+            "6cc755369cbc9a92652ce15420c7791943ce973babb9be70f0faeae3b7a65311",
         )
         self.assertEqual(
             descriptor["config_sha256"],
-            "6871f5cc968a90d9faec4d407d0840529fb907ba91e4943c0536b1c7e1868464",
+            "b192481ebcd91b77250f79938084048ce15306e490d4f0f436ca4390408edf53",
         )
 
         valid = config()

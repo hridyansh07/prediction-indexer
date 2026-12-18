@@ -525,6 +525,11 @@ fn optional_hash256(value: Option<&Value>, code: &'static str) -> Result<(), Rej
         return Ok(());
     };
     let text = value.as_str().ok_or_else(|| Reject::new(code))?;
+    // Nex reports a match before it settles on chain, with the exact empty
+    // string; that is an absent settlement reference, not a malformed one.
+    if text.is_empty() {
+        return Ok(());
+    }
     let digest = text.strip_prefix("0x").unwrap_or(text);
     if digest.len() != 64
         || !digest

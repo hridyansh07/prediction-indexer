@@ -38,6 +38,12 @@ pub(crate) struct LegacySnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     no: Option<Vec<(i64, i64)>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    clock: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -62,6 +68,12 @@ pub(crate) struct FixedPointSnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     no_dollars_fp: Option<Vec<(String, String)>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    clock: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -101,6 +113,12 @@ pub(crate) struct RelativeDelta {
         skip_serializing_if = "Option::is_none"
     )]
     ts_ms: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    clock: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
