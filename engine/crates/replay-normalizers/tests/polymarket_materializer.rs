@@ -283,7 +283,7 @@ fn materializes_verifies_and_idempotently_retries_polymarket_derivative() {
     );
     let verified = verify_derivative(&first.derivative.directory).unwrap();
     assert_eq!(verified.pin, first.derivative.pin);
-    // Parser V4 with materializer profile 2. Local paths are not addressed.
+    // Parser V5 with materializer profile 2. Local paths are not addressed.
     assert_eq!(
         format!(
             "{}:{}:{}",
@@ -291,7 +291,7 @@ fn materializes_verifies_and_idempotently_retries_polymarket_derivative() {
             verified.manifest.events.logical.sha256.as_hex(),
             verified.manifest.rejects.logical.sha256.as_hex()
         ),
-        "0d6cd02c2031ef2f27c9bae5046fdc73f7d88407005c3fc67bd7e4fef7390d90:76cef502be6462648b8c1b87f0d0b357aa1addc83d2797eb50a0f0268cedc24d:7d1942038bcdc7096e1d613830de8556b075150483207273c5af2f1e76f1cc25"
+        "fbfe64b5da19385eb7c97f5be7e78657a5d0a080de3244b7c5e438a577e41a36:5328247559fbf0c1b5aa298b21118dfe465d15a618f5b7d9806083235ef1eb9e:02ee832b0191daa3680f892ee3b7be5388efa4b08c991e9255779a85c487eef6"
     );
     let records = read_events(&verified);
     let malformed_fault = records

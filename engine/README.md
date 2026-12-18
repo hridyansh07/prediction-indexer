@@ -77,7 +77,13 @@ resets only its key.
   all `Outcome` orientation. Token IDs are never collapsed to a condition ID and
   the NO token is never a `Complement` of the YES token. An exact empty
   `last_trade_price` is treated as absent; nonnumeric, null or wrong-type values
-  reject. A `tick_size_change` is ignored only after its asset, market,
+  reject. Since the Nex matching engine (2026-12-14) the market channel sends an
+  exact empty `hash` on every `book` and every `price_changes` child; that empty
+  string is absent state evidence (`snapshot_hash`/`book_hash` null), while any
+  other value must still be a strict lowercase SHA-1 and a child `hash` remains a
+  required field. REST snapshots still carry a digest and still require one. The
+  additive Nex `epoch`, `seq` and `version` fields are projected out at the
+  adapter boundary and remain in the raw canonical evidence. A `tick_size_change` is ignored only after its asset, market,
   timestamp, old tick and new tick all validate; ignored members of a batched
   delivery do not suppress ordered events or validation of later members, and the
   whole delivery is ignored only when every member is a valid ignore.
@@ -85,7 +91,7 @@ resets only its key.
   provenance.
 
 Normalizer bundles: `prediction-indexer/kalshi-normalizer/v6`,
-`polymarket-normalizer/v4`, `limitless-normalizer/v3` (parser versions in each
+`polymarket-normalizer/v5`, `limitless-normalizer/v3` (parser versions in each
 module's `mod.rs`).
 
 ## Closed event contract
