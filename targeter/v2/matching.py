@@ -20,6 +20,12 @@ from targeter.v2.models import (
     isoformat,
     stable_id,
 )
+from targeter.v2.parsing import leagues as league_names
+
+# The venue whose league fixtures other venues are resolved against. Kalshi
+# publishes the structured start time (milestones) and team codes that make a
+# fixture unambiguous; a league event elsewhere joins only through one of them.
+LEAGUE_REFERENCE_VENUE = "kalshi"
 
 
 @dataclass(frozen=True)
@@ -287,6 +293,80 @@ def _make_bundle(
     )
 
 
+def _resolve_league_events(
+    snapshots: tuple[CatalogSnapshot, ...],
+    tolerance_seconds: int,
+) -> tuple[tuple[CatalogSnapshot, ...], dict[str, str], list[MatchRejection]]:
+    """Give league events on other venues the reference venue's team names.
+
+    Venues name the same team differently (``Portland`` and ``Trail
+    Blazers``; ``CGY`` and ``cal``), so league fixtures cannot partition by
+    exact participant text. A non-reference event is resolved to one
+    reference fixture when a fixture of the same league starts within
+    ``tolerance_seconds`` and pairs both teams one-to-one by published names,
+    more strongly than every other candidate pairing (``parsing.leagues``). Its participants are then
+    rewritten, position for position, to that fixture's names, so its markets'
+    sides keep their meaning and ordinary matching joins it.
+
+    Returns the rewritten snapshots, an isolation key for every league event
+    that must not join anything (ambiguous or unresolved), and rejections for
+    the ambiguous ones.
+    """
+    fixtures: dict[tuple[str, tuple[str, str], datetime], list[CanonicalEvent]] = defaultdict(list)
+    for snapshot in snapshots:
+        for event in snapshot.events:
+            if event.league_family and event.venue == LEAGUE_REFERENCE_VENUE:
+                fixtures[(event.league_family, event.participants, event.activation_at)].append(event)
+    reference: list[tuple[str, tuple[str, str], datetime, tuple[tuple[str, ...], ...], tuple[str, ...]]] = []
+    for (league, participants, activation), events in sorted(fixtures.items()):
+        variants = tuple(
+            tuple(dict.fromkeys(name for event in events for name in event.participant_variants[index]))
+            for index in range(2)
+        )
+        refs = tuple(sorted(_event_ref(event) for event in events))
+        reference.append((league, participants, activation, variants, refs))
+
+    isolated: dict[str, str] = {}
+    rejections: list[MatchRejection] = []
+    rewritten: list[CatalogSnapshot] = []
+    for snapshot in snapshots:
+        events: list[CanonicalEvent] = []
+        for event in snapshot.events:
+            if not event.league_family or event.venue == LEAGUE_REFERENCE_VENUE:
+                events.append(event)
+                continue
+            matches = [
+                ((participants, order, refs), strengths)
+                for league, participants, activation, variants, refs in reference
+                if league == event.league_family
+                and abs((activation - event.activation_at).total_seconds()) <= tolerance_seconds
+                for order, strengths in league_names.team_pairings(
+                    event.participant_variants, variants
+                )
+            ]
+            chosen = league_names.dominant(matches)
+            if chosen is not None:
+                participants, order, _refs = matches[chosen][0]
+                events.append(
+                    replace(event, participants=(participants[order[0]], participants[order[1]]))
+                )
+                continue
+            isolated[_event_ref(event)] = f"unresolved:{_event_ref(event)}"
+            if matches:
+                rejections.append(
+                    MatchRejection(
+                        event.sport,
+                        event.participant_keys,
+                        tuple(sorted({_event_ref(event), *(ref for match, _ in matches for ref in match[2])})),
+                        "league_fixture_ambiguous",
+                        details={"league": event.league_family, "candidates": len(matches)},
+                    )
+                )
+            events.append(event)
+        rewritten.append(replace(snapshot, events=tuple(events)))
+    return tuple(rewritten), isolated, rejections
+
+
 def match_events(
     catalogs: Iterable[CatalogSnapshot],
     *,
@@ -299,7 +379,9 @@ def match_events(
     if minimum_venues < 2:
         raise ValueError("minimum_venues must be at least two")
 
-    snapshots = tuple(catalogs)
+    snapshots, isolated, league_rejections = _resolve_league_events(
+        tuple(catalogs), tolerance_seconds
+    )
     aliases = participant_aliases or {}
 
     def resolved_keys(event: CanonicalEvent) -> tuple[str, str]:
@@ -314,10 +396,10 @@ def match_events(
         )  # type: ignore[return-value]
 
     grouped: dict[
-        tuple[str, str, str, tuple[str, str]], list[CanonicalEvent]
+        tuple[str, str, str, tuple[str, str], str], list[CanonicalEvent]
     ] = defaultdict(list)
     market_map: dict[tuple[str, str], list[CanonicalMarket]] = defaultdict(list)
-    rejected: list[MatchRejection] = []
+    rejected: list[MatchRejection] = list(league_rejections)
     for snapshot in snapshots:
         for market in snapshot.markets:
             market_map[(market.venue, market.venue_event_id)].append(market)
@@ -335,8 +417,13 @@ def match_events(
                     )
                 )
                 continue
+            # League events partition by league as well as teams, and a league
+            # event that resolution could not place stays alone.
+            isolation = isolated.get(_event_ref(event)) or (
+                f"league:{event.league_family}" if event.league_family else ""
+            )
             grouped[
-                (event.sport, event.game or "", event.topology or "", keys)
+                (event.sport, event.game or "", event.topology or "", keys, isolation)
             ].append(event)
 
     bundles: list[EventBundle] = []
@@ -345,6 +432,7 @@ def match_events(
         game,
         topology,
         participant_keys,
+        _isolation,
     ), candidates in sorted(grouped.items()):
         anchors: list[CanonicalEvent] = []
         siblings: list[CanonicalEvent] = []

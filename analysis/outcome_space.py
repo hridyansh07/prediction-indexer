@@ -28,6 +28,8 @@ from typing import Any
 SCOPE_REGULATION_FULLTIME = "regulation_fulltime"
 SCOPE_FIRST_HALF = "first_half"
 SCOPE_SERIES = "series"
+# A points game settled on its official final score, overtime included.
+SCOPE_FULL_GAME = "full_game"
 
 COVERAGE_EXHAUSTIVE = "EXHAUSTIVE"
 COVERAGE_INCOMPLETE = "INCOMPLETE_COVERAGE"
@@ -218,6 +220,126 @@ def build_series_space(
         ),
         metadata={"best_of": best_of, "home": home, "away": away},
     )
+
+
+# ---------------------------------------------------------------------------
+# Points games: final margin and total, overtime included
+# ---------------------------------------------------------------------------
+
+
+def _strict_thresholds(values: Iterable[float], name: str) -> tuple[float, ...]:
+    result = []
+    for value in values:
+        number = float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ValueError(f"{name} thresholds must be finite")
+        result.append(number)
+    return tuple(sorted(set(result)))
+
+
+def build_points_space(
+    event_key: str,
+    *,
+    home: str,
+    away: str,
+    margin_thresholds: Iterable[float],
+    total_thresholds: Iterable[float],
+    ties_possible: bool,
+) -> OutcomeSpace:
+    """Final-score cells for a points game, exhaustive on the normal path.
+
+    Every supported claim is a strict threshold on the final home margin
+    (``home - away``) or the final total, so two final scores that agree on
+    every listed threshold are indistinguishable to every market. Each outcome
+    is one such equivalence class, keyed by how many margin and total
+    thresholds it exceeds, with one integer representative score.
+
+    The enumeration box extends two points past the outermost threshold in each
+    direction, which is enough to realize every class: past the outermost line
+    every predicate is constant, and the slack absorbs the parity constraint
+    (margin and total of integer scores share parity) and the constraint that
+    neither side scores below zero. A tied final margin is a member only when
+    the sport can end level (``ties_possible``); it belongs to no team's win.
+
+    Coverage is ``EXHAUSTIVE`` for the normal path only: a cancelled,
+    abandoned or unplayed game settles by each venue's no-result rule, which no
+    final score represents.
+    """
+    margins = _strict_thresholds(margin_thresholds, "margin")
+    totals = _strict_thresholds(total_thresholds, "total")
+    margin_reach = int(max((abs(value) for value in margins), default=0.0)) + 2
+    if totals:
+        total_low = max(0, int(min(totals)) - 2)
+        total_high = max(int(max(totals)) + 3, margin_reach + 3)
+    else:
+        total_low, total_high = 0, 2 * margin_reach + 3
+
+    cells: dict[tuple[int, bool, int], tuple[int, int]] = {}
+    for margin in range(-margin_reach, margin_reach + 1):
+        if margin == 0 and not ties_possible:
+            continue
+        for total in range(max(total_low, abs(margin)), total_high + 1):
+            if (total - margin) % 2:
+                continue
+            signature = (
+                sum(1 for threshold in margins if margin > threshold),
+                margin == 0,
+                sum(1 for threshold in totals if total > threshold),
+            )
+            cells.setdefault(signature, (margin, total))
+
+    outcomes = []
+    for (margin_rank, level, total_rank), (margin, total) in sorted(cells.items()):
+        home_points = (total + margin) // 2
+        away_points = (total - margin) // 2
+        key = f"points:m{margin_rank}{'=' if level else ''}:t{total_rank}"
+        outcomes.append(
+            Outcome(
+                key=key,
+                payload={
+                    "home": home,
+                    "away": away,
+                    "margin": margin,
+                    "total": total,
+                    "home_points": home_points,
+                    "away_points": away_points,
+                },
+            )
+        )
+    return OutcomeSpace(
+        event_key=event_key,
+        scope=SCOPE_FULL_GAME,
+        outcomes=tuple(outcomes),
+        coverage=COVERAGE_EXHAUSTIVE,
+        coverage_note=(
+            "Final-score classes over every listed margin and total threshold, "
+            "overtime included; exhaustive on the normal path only."
+        ),
+        metadata={
+            "home": home,
+            "away": away,
+            "margin_thresholds": list(margins),
+            "total_thresholds": list(totals),
+            "ties_possible": ties_possible,
+        },
+    )
+
+
+def points_outcome_key(space: OutcomeSpace, home_points: int, away_points: int) -> str | None:
+    """The full-game outcome a final score settles to, or ``None``.
+
+    ``None`` means the score is not on this space's normal path (negative, or
+    level when the space says a tie cannot happen).
+    """
+    if space.scope != SCOPE_FULL_GAME or home_points < 0 or away_points < 0:
+        return None
+    margin, total = home_points - away_points, home_points + away_points
+    if margin == 0 and not space.metadata.get("ties_possible"):
+        return None
+    margin_rank = sum(1 for value in space.metadata["margin_thresholds"] if margin > value)
+    total_rank = sum(1 for value in space.metadata["total_thresholds"] if total > value)
+    key = f"points:m{margin_rank}{'=' if margin == 0 else ''}:t{total_rank}"
+    return key if key in space.keys else None
 
 
 # ---------------------------------------------------------------------------

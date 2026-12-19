@@ -18,8 +18,8 @@ from targeter.v2.models import (
     parse_timestamp,
     stable_id,
 )
-from targeter.v2.parsing import esports, products, text, traditional
-from targeter.v2.registry import ClassDefinition, GameFamily, MarketClassRegistry
+from targeter.v2.parsing import esports, leagues, products, text, traditional
+from targeter.v2.registry import ClassDefinition, GameFamily, LeagueFamily, MarketClassRegistry
 from .common import (
     JsonClient,
     _activation_evidence_sorted,
@@ -35,6 +35,7 @@ from .common import (
 )
 
 POLYMARKET_API = "https://gamma-api.polymarket.com"
+_SPREAD_QUESTION = re.compile(r"^\s*spread:\s*(.+?)\s*\(\s*([-+]?\d+(?:\.\d+)?)\s*\)\s*$", re.IGNORECASE)
 
 
 def _polymarket_game_family(
@@ -116,7 +117,12 @@ class PolymarketSportsAdapter:
         diagnostics: list[str] = []
         classification_diagnostics: list[TargeterDiagnostic] = []
 
-        for tag in self.registry.strategy.polymarket_tags:
+        league_tags = tuple(
+            tag
+            for league in self.registry.strategy.league_families
+            for tag in league.polymarket_tags
+        )
+        for tag in dict.fromkeys((*self.registry.strategy.polymarket_tags, *league_tags)):
             cursor: str | None = None
             pages = 0
             seen_cursors: set[str] = set()
@@ -156,6 +162,28 @@ class PolymarketSportsAdapter:
         for raw_event in raw_events.values():
             title = str(raw_event.get("title") or "")
             tags = [str(item.get("slug") or "") for item in raw_event.get("tags", []) if isinstance(item, dict)]
+            normalized_tags = {text.normalize_label(tag) for tag in tags}
+            tag_leagues = [
+                league
+                for league in self.registry.strategy.league_families
+                if normalized_tags.intersection(league.polymarket_tags)
+            ]
+            if tag_leagues:
+                league_result = (
+                    self._league_event(raw_event, tag_leagues[0], minimum=minimum, maximum=maximum)
+                    if len(tag_leagues) == 1
+                    else TargeterDiagnostic(
+                        "league_classification_conflict", self.venue,
+                        f"/events/{raw_event.get('id')}", "warning", False,
+                        {"leagues": sorted(league.id for league in tag_leagues)},
+                    )
+                )
+                if isinstance(league_result, TargeterDiagnostic):
+                    classification_diagnostics.append(league_result)
+                elif league_result is not None:
+                    events.append(league_result[0])
+                    markets.extend(league_result[1])
+                continue
 
             family, evidence, classification_conflict = _polymarket_game_family(
                 self.registry, title, tags
@@ -288,6 +316,195 @@ class PolymarketSportsAdapter:
             diagnostics=tuple(diagnostics),
             classification_diagnostics=tuple(classification_diagnostics),
             requests=requests_after - requests_before,
+        )
+
+    def _league_event(
+        self,
+        raw_event: Mapping[str, Any],
+        league: LeagueFamily,
+        *,
+        minimum: datetime,
+        maximum: datetime,
+    ) -> tuple[CanonicalEvent, list[CanonicalMarket]] | TargeterDiagnostic | None:
+        """Build one league fixture from the event's structured ``teams``.
+
+        The tag places the event in a league only when every team object also
+        says that league. Each title participant must name exactly one team
+        through that team's own ``name`` or ``alias``; the team's names and
+        abbreviation become the participant's variants for matching.
+        """
+        event_id = str(raw_event.get("id") or "")
+        source_ref = f"/events/{event_id}"
+
+        def diagnostic(code: str, **details: object) -> TargeterDiagnostic:
+            return TargeterDiagnostic(
+                code, self.venue, source_ref, "warning", False,
+                {"league": league.id, **details},
+            )
+
+        title = str(raw_event.get("title") or "")
+        teams = raw_event.get("teams")
+        if not isinstance(teams, list) or len(teams) != 2 or not all(isinstance(t, dict) for t in teams):
+            return None
+        team_leagues = {text.normalize_label(team.get("league")) for team in teams}
+        if not team_leagues <= set(league.polymarket_team_leagues):
+            return diagnostic("league_team_mismatch", team_leagues=sorted(team_leagues))
+        participants = traditional.parse_participants(title)
+        if not event_id or not _participants_usable(participants):
+            return diagnostic("participant_parse_failed", title=title)
+        assert participants is not None
+        team_names = [
+            leagues.unique_names(team.get("name"), team.get("alias")) for team in teams
+        ]
+        order = []
+        for participant in participants:
+            hits = [
+                index
+                for index, names in enumerate(team_names)
+                if any(leagues.name_tokens(participant) == leagues.name_tokens(name) for name in names)
+            ]
+            if len(hits) != 1:
+                return diagnostic("participant_team_unresolved", title=title, participant=participant)
+            order.append(hits[0])
+        if order[0] == order[1]:
+            return diagnostic("participant_team_unresolved", title=title)
+        activation = parse_timestamp(raw_event.get("startTime"))
+        if activation is None:
+            return diagnostic("league_event_without_start")
+        if not minimum <= activation <= maximum:
+            return None
+        variants = tuple(
+            leagues.unique_names(participants[i], *team_names[order[i]], teams[order[i]].get("abbreviation"))
+            for i in range(2)
+        )
+        event = CanonicalEvent(
+            venue=self.venue,
+            venue_event_id=event_id,
+            sport=league.sport,
+            league=league.id,
+            title=title,
+            participants=participants,
+            activation_at=activation,
+            status="open" if not raw_event.get("closed") else "closed",
+            source_ref=source_ref,
+            fragment_type=_fragment_type(title),
+            activation_evidence=(
+                ActivationEvidence(
+                    instant=activation,
+                    source_kind="structured",
+                    source_field="startTime",
+                    primary=True,
+                ),
+            ),
+            league_family=league.id,
+            participant_variants=variants,
+            ties_possible=league.ties_possible,
+            raw=raw_event,
+        )
+        event_markets = []
+        for raw_market in raw_event.get("markets", []):
+            if not isinstance(raw_market, dict):
+                continue
+            market = self._league_market(event, raw_market, league)
+            if market is not None:
+                event_markets.append(market)
+        if not event_markets:
+            return None
+        return event, event_markets
+
+    def _league_market(
+        self,
+        event: CanonicalEvent,
+        raw: Mapping[str, Any],
+        league: LeagueFamily,
+    ) -> CanonicalMarket | None:
+        """Read one Polymarket points market as one claim per token.
+
+        The product comes from the exact ``sportsMarketType``. Team outcomes
+        must name the two participants, once each, through the variants the
+        event resolved; a spread's handicap belongs to the team its question
+        names, which must be the first outcome; lines must be half points.
+        """
+        market_type_label = text.normalize_label(raw.get("sportsMarketType"))
+        classes = [
+            mapping.canonical_class
+            for mapping in league.venue_products.get(self.venue, ())
+            if market_type_label in (mapping.values or ())
+        ]
+        if len(classes) != 1:
+            return None
+        definition = self.registry.definition(classes[0])
+        market_id = str(raw.get("id") or "")
+        tokens = tuple(_json_list(raw.get("clobTokenIds")))
+        outcomes = tuple(_json_list(raw.get("outcomes")))
+        if not market_id or len(tokens) != 2 or len(outcomes) != 2:
+            return None
+
+        def side_of(label: str) -> int | None:
+            hits = [
+                index
+                for index, names in enumerate(event.participant_variants)
+                if any(leagues.name_tokens(label) == leagues.name_tokens(name) for name in names)
+            ]
+            return hits[0] if len(hits) == 1 else None
+
+        claims: list[dict[str, Any]]
+        if definition.market_type in {"moneyline_2way", "point_spread"}:
+            sides = [side_of(label) for label in outcomes]
+            if None in sides or sides[0] == sides[1]:
+                return None
+            if definition.market_type == "moneyline_2way":
+                claims = [
+                    {"token": index, "kind": "win", "side": side}
+                    for index, side in enumerate(sides)
+                ]
+            else:
+                line = leagues.half_point_line(raw.get("line"))
+                question = _SPREAD_QUESTION.match(str(raw.get("question") or ""))
+                if (
+                    line is None
+                    or question is None
+                    or leagues.half_point_line(question.group(2)) != line
+                    or side_of(question.group(1)) != sides[0]
+                ):
+                    return None
+                claims = [
+                    {"token": 0, "kind": "cover", "side": sides[0], "handicap": line},
+                    {"token": 1, "kind": "cover", "side": sides[1], "handicap": -line},
+                ]
+        elif definition.market_type == "total_points":
+            line = leagues.half_point_line(raw.get("line"))
+            if line is None or line <= 0 or tuple(label.casefold() for label in outcomes) != ("over", "under"):
+                return None
+            claims = [
+                {"token": 0, "kind": "over", "line": line},
+                {"token": 1, "kind": "under", "line": line},
+            ]
+        else:
+            return None
+        rules = str(raw.get("description") or event.raw.get("description") or "").strip() or None
+        return CanonicalMarket(
+            venue=self.venue,
+            venue_market_id=market_id,
+            venue_event_id=event.venue_event_id,
+            canonical_class=definition.id,
+            market_type=definition.market_type,
+            scope=definition.scope,
+            title=str(raw.get("question") or raw.get("groupItemTitle") or market_id),
+            parameters={"claims": claims},
+            subscription_ids=tokens,
+            outcome_labels=outcomes,
+            status="open" if raw.get("active", True) and not raw.get("closed") else "closed",
+            accepting_orders=bool(raw.get("acceptingOrders", raw.get("active", False))),
+            rules_text=rules,
+            rules_hash=_rules_hash(rules),
+            created_at=parse_timestamp(raw.get("createdAt")),
+            volume_24h=finite_number(raw.get("volume24hr")),
+            volume_total=finite_number(raw.get("volumeNum", raw.get("volume"))),
+            volume_total_usd=finite_number(raw.get("volumeNum", raw.get("volume"))),
+            liquidity=finite_number(raw.get("liquidityNum", raw.get("liquidity"))),
+            source_ref=f"/markets/{market_id}",
+            raw=raw,
         )
 
     def _market(

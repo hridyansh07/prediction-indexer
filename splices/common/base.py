@@ -211,6 +211,26 @@ class BaseSplice:
     async def send_subscription(self, transport: Transport, targets: TargetSet) -> None:
         raise NotImplementedError
 
+    def subscription_pending(self) -> bool:
+        """Whether `send_subscription` left part of the subscription unsent.
+
+        Default: never, because one message subscribes everything. A venue that
+        must spread a large subscription over several messages sends the first
+        in `send_subscription` and the rest from `continue_subscription`.
+        """
+        return False
+
+    async def continue_subscription(self, transport: Transport, now: float) -> None:
+        """Send the next due part of a pending subscription, if one is due.
+
+        Called from the connection loop, between receives, so frames keep being
+        read and timestamped while a large subscription is still going out.
+        Holding the loop in `send_subscription` instead would leave arriving
+        snapshots in the socket buffer and stamp them late. ``now`` is
+        `time.monotonic()`. Whatever is raised here ends the epoch.
+        """
+        return None
+
     async def send_heartbeat(self, transport: Transport) -> None:
         """Default: nothing. Override where the venue closes an idle socket."""
         return None
@@ -489,10 +509,15 @@ class BaseSplice:
                     },
                 )
                 await self.send_subscription(transport, targets)
-                await self._emit_control(
-                    "subscription_sent",
-                    {"target_digest": targets.digest, "target_count": len(targets)},
-                )
+                # `subscription_sent` marks the whole subscription having left,
+                # so a subscription spread over several messages records it once,
+                # after the last one.
+                subscribed = not self.subscription_pending()
+                if subscribed:
+                    await self._emit_control(
+                        "subscription_sent",
+                        {"target_digest": targets.digest, "target_count": len(targets)},
+                    )
 
                 last_heartbeat = time.monotonic()
                 last_target_check = time.monotonic()
@@ -503,6 +528,14 @@ class BaseSplice:
                         stop = clean = True
                         await self._emit_control("connection_closing", {"reason": "time_limit"})
                         break
+                    if not subscribed:
+                        await self.continue_subscription(transport, now)
+                        if not self.subscription_pending():
+                            subscribed = True
+                            await self._emit_control(
+                                "subscription_sent",
+                                {"target_digest": targets.digest, "target_count": len(targets)},
+                            )
                     if self.requires_targets and now - last_target_check >= self.target_poll_seconds:
                         last_target_check = now
                         latest = await self._reload_targets(targets)

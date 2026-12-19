@@ -271,8 +271,89 @@ class SpliceTests(unittest.TestCase):
         self.assertIn("targets_unreadable", events)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class ChunkedSubscriptionTests(unittest.TestCase):
+    """One large `market` frame is silently under-served by the venue (an
+    800-asset frame got books for under 1% of its assets on 2026-12-19), so a
+    subscription leaves in bounded chunks while the loop keeps receiving."""
+
+    def setUp(self) -> None:
+        self._directory = tempfile.TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        self.targets = self.root / "targets.json"
+        self.assets = [f"asset-{index:03d}" for index in range(7)]
+        write_targets(self.targets, venue="polymarket",
+                      targets=[Target(asset) for asset in self.assets])
+        self.addCleanup(self._directory.cleanup)
+
+    def _splice(self, *sockets, gap=0.0, **kwargs):
+        spool = Spool(self.root / "spool", VENUE_POLYMARKET)
+        return PolymarketSplice(
+            spool, self.targets,
+            connect_factory=_factory(*sockets),
+            backoff=BackoffPolicy(initial_seconds=0.0, maximum_seconds=0.0, jitter=0.0),
+            heartbeat_seconds=3600.0,
+            loop_wake_seconds=0.01,
+            subscribe_chunk_assets=3,
+            subscribe_gap_seconds=gap,
+            subscribe_gap_jitter=0.0,
+            **kwargs,
+        )
+
+    def test_no_message_carries_more_than_one_chunk(self) -> None:
+        socket = _FakeSocket([])
+        asyncio.run(self._splice(socket).run(stop_after_seconds=0.3))
+        sent = [json.loads(message) for message in socket.sent]
+        self.assertEqual(sent[0], {"assets_ids": self.assets[:3], "type": "market"})
+        self.assertEqual(sent[1:], [
+            {"assets_ids": self.assets[3:6], "operation": "subscribe"},
+            {"assets_ids": self.assets[6:], "operation": "subscribe"},
+        ])
+
+    def test_subscription_sent_is_recorded_once_after_the_last_chunk(self) -> None:
+        socket = _FakeSocket([])
+        asyncio.run(self._splice(socket).run(stop_after_seconds=0.3))
+        events = [json.loads(r["raw_payload"])["event"]
+                  for r in _records(self.root / "spool") if r["kind"] == "control"]
+        self.assertEqual(events.count("subscription_sent"), 1)
+        detail = next(json.loads(r["raw_payload"]) for r in _records(self.root / "spool")
+                      if r["kind"] == "control"
+                      and json.loads(r["raw_payload"])["event"] == "subscription_sent")
+        self.assertEqual(detail["target_count"], len(self.assets))
+
+    def test_frames_are_received_while_chunks_are_still_pending(self) -> None:
+        socket = _FakeSocket(['{"event_type":"book","asset_id":"asset-000"}'])
+        asyncio.run(self._splice(socket, gap=0.05).run(stop_after_seconds=0.4))
+        rows = _records(self.root / "spool")
+        order = [
+            "frame" if r["kind"] == "venue_frame" else json.loads(r["raw_payload"])["event"]
+            for r in rows
+        ]
+        self.assertLess(order.index("frame"), order.index("subscription_sent"))
+        self.assertEqual(len(socket.sent), 3)
+
+    def test_a_reconnect_restarts_the_subscription_from_the_first_chunk(self) -> None:
+        first = _FakeSocket([], fail_with=ConnectionError("drop"))
+        second = _FakeSocket([])
+        asyncio.run(self._splice(first, second, gap=10.0).run(stop_after_seconds=0.3))
+        self.assertEqual([json.loads(m) for m in first.sent],
+                         [{"assets_ids": self.assets[:3], "type": "market"}])
+        self.assertEqual(json.loads(second.sent[0]),
+                         {"assets_ids": self.assets[:3], "type": "market"})
+
+    def test_a_small_subscription_is_still_one_market_message(self) -> None:
+        write_targets(self.targets, venue="polymarket", targets=[Target("only")])
+        socket = _FakeSocket([])
+        asyncio.run(self._splice(socket).run(stop_after_seconds=0.1))
+        self.assertEqual([json.loads(m) for m in socket.sent],
+                         [{"assets_ids": ["only"], "type": "market"}])
+
+    def test_chunk_and_gap_settings_are_validated(self) -> None:
+        spool = Spool(self.root / "spool", VENUE_POLYMARKET)
+        for bad in ({"subscribe_chunk_assets": 0}, {"subscribe_gap_seconds": -1.0},
+                    {"subscribe_gap_jitter": 1.0}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                PolymarketSplice(spool, self.targets, **bad)
 
 
 if __name__ == "__main__":

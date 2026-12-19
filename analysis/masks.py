@@ -27,6 +27,7 @@ from typing import Any
 
 from analysis.outcome_space import (
     SCOPE_FIRST_HALF,
+    SCOPE_FULL_GAME,
     SCOPE_REGULATION_FULLTIME,
     SCOPE_SERIES,
     OutcomeSpace,
@@ -63,6 +64,9 @@ SCOPE_BY_TYPE: Mapping[str, str] = {
     "map_winner": SCOPE_SERIES,
     "total_maps": SCOPE_SERIES,
     "map_handicap": SCOPE_SERIES,
+    "moneyline_2way": SCOPE_FULL_GAME,
+    "point_spread": SCOPE_FULL_GAME,
+    "total_points": SCOPE_FULL_GAME,
 }
 
 # Types that depend on state no score or sequence records.
@@ -284,6 +288,45 @@ def _series_mask(
     return None
 
 
+_POINTS_PREDICATES = {
+    "margin_gt": ("margin", lambda value, threshold: value > threshold),
+    "margin_lt": ("margin", lambda value, threshold: value < threshold),
+    "total_gt": ("total", lambda value, threshold: value > threshold),
+    "total_lt": ("total", lambda value, threshold: value < threshold),
+}
+
+
+def _points_mask(
+    market: Mapping[str, Any],
+    space: OutcomeSpace,
+) -> tuple[frozenset[str], str] | None:
+    """Resolve one structured full-game claim.
+
+    Points claims never come from label text: the adapter states each claim as
+    a strict ``predicate`` on the final home margin or total and a finite
+    ``threshold``, both already oriented to the space's home side. A claim
+    whose threshold is not a breakpoint of the space would straddle a cell,
+    so it does not resolve.
+    """
+    predicate = market.get("predicate")
+    threshold = market.get("threshold")
+    if predicate not in _POINTS_PREDICATES or isinstance(threshold, bool):
+        return None
+    if not isinstance(threshold, (int, float)):
+        return None
+    threshold = float(threshold)
+    field, test = _POINTS_PREDICATES[str(predicate)]
+    breakpoints = space.metadata.get(
+        "margin_thresholds" if field == "margin" else "total_thresholds"
+    ) or ()
+    if threshold not in {float(value) for value in breakpoints}:
+        return None
+    return (
+        space.select(lambda payload: test(payload[field], threshold)),
+        str(predicate),
+    )
+
+
 def compile_mask(market: Mapping[str, Any], space: OutcomeSpace) -> Mask:
     """Compile one market to a mask over ``space``."""
     market_type = str(market.get("market_type") or "")
@@ -318,11 +361,12 @@ def compile_mask(market: Mapping[str, Any], space: OutcomeSpace) -> Mask:
             note=f"Belongs to {expected_scope}, not {space.scope}.",
         )
 
-    resolved = (
-        _series_mask(market, space)
-        if space.scope == SCOPE_SERIES
-        else _score_mask(market, space)
-    )
+    if space.scope == SCOPE_SERIES:
+        resolved = _series_mask(market, space)
+    elif space.scope == SCOPE_FULL_GAME:
+        resolved = _points_mask(market, space)
+    else:
+        resolved = _score_mask(market, space)
     if resolved is None:
         return Mask(
             **base,

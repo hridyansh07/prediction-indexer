@@ -651,7 +651,11 @@ class AdapterContractTests(unittest.TestCase):
     def test_polymarket_terminal_cursor_is_not_requested_again(self) -> None:
         client = FakeClient(lambda *_args: {"events": [], "next_cursor": "LTE="})
         result = PolymarketSportsAdapter(self.registry).discover(client, now=NOW)
-        self.assertEqual(result.requests, 2, "one terminal page per configured tag")
+        tags = dict.fromkeys((
+            *self.registry.strategy.polymarket_tags,
+            *(tag for league in self.registry.strategy.league_families for tag in league.polymarket_tags),
+        ))
+        self.assertEqual(result.requests, len(tags), "one terminal page per configured tag")
 
     def test_limitless_repeated_page_fails_closed(self) -> None:
         payload = {

@@ -200,6 +200,13 @@ class CanonicalEvent:
     topology: str | None = None
     game_evidence: tuple[ClassificationEvidence, ...] = ()
     activation_evidence: tuple[ActivationEvidence, ...] = ()
+    # Configured points-game leagues (NBA, NFL, ...). ``participant_variants``
+    # holds, per participant and in participant order, every name the venue
+    # itself published for that team; matching corroborates teams across venues
+    # with them. ``ties_possible`` says whether a final score can be level.
+    league_family: str | None = None
+    participant_variants: tuple[tuple[str, ...], ...] = ()
+    ties_possible: bool | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -223,13 +230,28 @@ class CanonicalEvent:
                 item.instant for item in self.activation_evidence
             }:
                 raise ValueError("activation_at must be present in activation evidence")
+        if self.league_family is not None:
+            if self.game is not None:
+                raise ValueError("an event cannot belong to a game family and a league family")
+            if (
+                len(self.participant_variants) != 2
+                or any(not variants or any(not str(item).strip() for item in variants)
+                       for variants in self.participant_variants)
+            ):
+                raise ValueError("league events need non-empty name variants for both participants")
+            if not isinstance(self.ties_possible, bool):
+                raise ValueError("league events must state whether ties are possible")
+            if self.activation_at not in {item.instant for item in self.activation_evidence}:
+                raise ValueError("activation_at must be present in activation evidence")
+        elif self.participant_variants or self.ties_possible is not None:
+            raise ValueError("participant variants and ties belong to league events only")
 
     @property
     def participant_keys(self) -> tuple[str, str]:
         return tuple(sorted(canonical_participant(item) for item in self.participants))  # type: ignore[return-value]
 
     def as_record(self) -> dict[str, Any]:
-        return {
+        record: dict[str, Any] = {
             "venue": self.venue,
             "venue_event_id": self.venue_event_id,
             "sport": self.sport,
@@ -276,6 +298,13 @@ class CanonicalEvent:
                 )
             ],
         }
+        if self.league_family is not None:
+            # Present only for league events, so soccer and esports records
+            # keep their existing shape byte for byte.
+            record["league_family"] = self.league_family
+            record["participant_variants"] = [list(item) for item in self.participant_variants]
+            record["ties_possible"] = self.ties_possible
+        return record
 
 
 @dataclass(frozen=True)
