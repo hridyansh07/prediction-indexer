@@ -43,43 +43,67 @@ occurrence**. That is the same rows Universe's read path would have stored.
 `recorded_claim_matches` compares against the claims the index recorded for the
 same `(venue, market, claim_key)` in earlier runs, as the `market_claims` table did.
 
-## 2. Layout
+## 2. Layout: one file per event
 
 ```
 OUT/
-  index.json                            commit marker, written last
-  bundles/<bundle_id>/history.json      selection summaries, ordered by run_id
-  bundles/<bundle_id>/selections/<run_id>.json
-  bundles/<bundle_id>/outcomes.json
+  index.json                                   commit marker, written last
+  events/<event_id>.<input_sha256[:16]>.json   one file per event version
 ```
 
-- **Response shapes:** `history.json` holds the `selections` list exactly as
-  `/v1/bundles/{id}/history?sort=selected` returned it, with `next_cursor: null`.
-  Each `selections/<run_id>.json` is exactly the `/v1/runs/{run}/selections/{bundle}`
-  body. `outcomes.json` is exactly the `/v1/bundles/{id}/outcomes` body.
-- **`index.json`:** carries `{"version": 1, "code_revision", "archive": {store_id},
-  "runs": [{run_id, manifest_key, manifest_sha256}], "bundles": [{bundle_id,
-  retired}], "failures": [{run_id, reason}]}`. The file SHA-256 of each bundle
-  file is listed beside its path.
-- **Writing:** the build writes into a temporary sibling directory. Each file is
-  fsynced, then the directory is renamed into place, and `index.json` is written
-  and fsynced last. An index is immutable. A rebuild writes a new `OUT`.
+- **Event files:** each event file holds everything replay asks for about that
+  event, in this shape: `{"version": 1, "event_id", "input_sha256", "contexts":
+  {<sha256>: context}, "bundles": {<bundle_id>: {"history": [...],
+  "selections": {<run_id>: detail-without-context + "context_sha256"},
+  "outcomes": {...}}}}`.
+- **Contexts:** each distinct context is stored once, keyed by its SHA-256.
+  Repeated complete occurrences carry the same context.
+- **Rebuilt bodies:** the reader rebuilds each body exactly as the Universe API
+  returned it.
+  - `history` is the `/v1/bundles/{id}/history?sort=selected` `selections` list.
+  - A selection detail is the `/v1/runs/{run}/selections/{bundle}` body.
+  - `outcomes` is the `/v1/bundles/{id}/outcomes` body.
+- **Input hash:** `input_sha256` hashes what the event was derived from:
+  - the derivation version;
+  - in run order, each contributing run's `run_id`, report SHA-256, and the
+    SHA-256 of each catalogue and target-record object it read.
+  It does not hash the result.
+- **Incremental builds:**
+  - **Unchanged events:** an event whose input hash matches an existing file is
+    not rederived or rewritten.
+  - **Changed events:** a new input writes a new file name. No file is ever
+    overwritten.
+  - **Pruning:** files no longer named by `index.json` may be pruned after the
+    new index commits.
+- **`index.json`:** carries `{"version": 1, "code_revision", "archive":
+  {store_id}, "runs": [{run_id, manifest_key, manifest_sha256}], "events":
+  {<event_id>: {file, file_sha256, input_sha256}}, "bundles": {<bundle_id>:
+  {event_id, retired}}, "failures": [{run_id, reason}]}`.
+- **Writing:**
+  - **Event files:** each new event file is written to a temporary name,
+    fsynced, renamed, and its directory fsynced.
+  - **`index.json`:** written and fsynced last.
 
 ## 3. Consumption
 
-- **Preparation sources:** `replay.preparation_sources.IndexedUniverse(OUT)` loads
-  `index.json`, verifies the hash of each file it opens, and implements the
-  `UniverseHTTP` call surface. Calling it with `(occurrence, bundle_id)` returns
-  the selection detail; `outcomes(bundle_id)` returns the outcomes.
-  `IndexedHistory(OUT)` implements `HistoryClient.resolve`, and
-  `retired_bundles(OUT)` lists the retired bundles.
+- **Preparation sources:**
+  - `replay.preparation_sources.IndexedUniverse(OUT)` loads `index.json` and
+    resolves `bundle_id` → event file. It verifies the event file's hash on open
+    and implements the `UniverseHTTP` call surface. Calling it with
+    `(occurrence, bundle_id)` returns the selection detail; `outcomes(bundle_id)`
+    returns the outcomes.
+  - `IndexedHistory(OUT)` implements `HistoryClient.resolve`, and
+    `retired_bundles(OUT)` lists the retired bundles.
 - **Validation:** replay's validators (`validate_detail`, `validate_document`,
-  `HistoryClient._selection`, `resolve_occurrences`) run on file content
+  `HistoryClient._selection`, `resolve_occurrences`) run on the rebuilt bodies
   unchanged.
-- **CLI and corpus:** `replay.prepare_context` gains `--index OUT`, which is
-  mutually exclusive with `UNIVERSE_BASE_URL`. A corpus spec may name
-  `"targeter_index": OUT` instead of `"universe_base_url"`. The corpus key binds
-  the index's `index.json` SHA-256.
+- **CLI and corpus:**
+  - `replay.prepare_context` gains `--index OUT`, which is mutually exclusive
+    with `UNIVERSE_BASE_URL`.
+  - A corpus spec may name `"targeter_index": OUT` instead of
+    `"universe_base_url"`. The corpus key binds each event's `input_sha256`. A
+    rebuilt index then only changes results for events whose inputs changed, so
+    unchanged events keep their committed corpus results.
 
 ## 4. Limits and failure
 
@@ -91,7 +115,7 @@ OUT/
   compiles 1,191.
 - **Failed runs:** a run that fails projection, claim verification or a bound is
   recorded in `failures` with its reason, and contributes nothing. A bundle whose
-  origin run failed has no files. Nothing is skipped silently, and nothing is
+  origin run failed is absent from its event file. Nothing is skipped silently, and nothing is
   guessed.
 - **Conflicts:** if two runs disagree on a bundle's event identity or retirement,
   that bundle fails. The rule matches `BundleEventConflict` and incoherent
@@ -109,11 +133,13 @@ OUT/
 ## 6. Tests
 
 - **Equivalence:** for pre-US runs, ingest into Universe and build an index. Each
-  bundle's `history.json`, selection detail and `outcomes.json` must equal the
-  Universe API bodies byte for byte.
+  bundle's rebuilt history, selection detail and outcomes must equal the Universe
+  API bodies byte for byte.
 - **League bundles:** a points-game bundle builds outcomes whose claims reproduce
   the report's recorded cross-venue relations.
+- **Incremental build:** building again over the same archive writes no file.
+  Adding one run rewrites only the events that run touched.
 - **Failure cases:** an over-bound report, a claim conflict, a missing sidecar
-  and a tampered file each fail visibly.
+  and a tampered event file each fail visibly.
 - **End to end:** `prepare_context --index` prepares one bundle from an index
   built from a small hand-made archive.
