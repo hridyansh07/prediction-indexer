@@ -17,10 +17,12 @@ from analysis.claims import (
 from analysis.masks import Mask, compile_mask, relationship
 from analysis.outcome_space import (
     COVERAGE_INCOMPLETE,
+    SCOPE_FULL_GAME,
     SCOPE_REGULATION_FULLTIME,
     SCOPE_SERIES,
     Outcome,
     OutcomeSpace,
+    build_points_space,
     build_series_space,
 )
 from targeter.v2.models import (
@@ -195,6 +197,75 @@ def _bundle_side(bundle: EventBundle, label: str) -> str | None:
     return "home" if hits[0] == 0 else "away"
 
 
+POINTS_MARKET_TYPES = frozenset({"moneyline_2way", "point_spread", "total_points"})
+
+
+def _points_claims(
+    bundle: EventBundle, market: CanonicalMarket
+) -> tuple[tuple[int, str, float], ...] | None:
+    """Orient a points market's structured claims to the bundle's home side.
+
+    Each claim names its team by the market event's participant index; that
+    participant is located in the bundle by canonical key. Returns ``(token,
+    predicate, threshold)`` per claim, or ``None`` when any claim cannot be
+    oriented, so a market is never exposed with one leg missing.
+    """
+    event = _event_for(bundle, market)
+    raw_claims = market.parameters.get("claims")
+    if not isinstance(raw_claims, (list, tuple)) or not raw_claims:
+        return None
+    result = []
+    for claim in raw_claims:
+        if not isinstance(claim, dict):
+            return None
+        token, kind = claim.get("token"), claim.get("kind")
+        if not isinstance(token, int) or isinstance(token, bool) or not 0 <= token < len(market.subscription_ids):
+            return None
+        if kind in {"over", "under"}:
+            line = claim.get("line")
+            if not isinstance(line, (int, float)) or isinstance(line, bool):
+                return None
+            result.append((token, "total_gt" if kind == "over" else "total_lt", float(line)))
+            continue
+        side = claim.get("side")
+        if side not in (0, 1) or isinstance(side, bool):
+            return None
+        bundle_side = _bundle_side(bundle, event.participants[side])
+        if bundle_side is None:
+            return None
+        handicap = 0.0 if kind == "win" else claim.get("handicap")
+        if kind not in {"win", "cover"} or not isinstance(handicap, (int, float)) or isinstance(handicap, bool):
+            return None
+        # Team margin + handicap > 0. For home that is margin > -handicap;
+        # for away, -margin + handicap > 0, i.e. margin < handicap.
+        if bundle_side == "home":
+            result.append((token, "margin_gt", -float(handicap)))
+        else:
+            result.append((token, "margin_lt", float(handicap)))
+    if len({token for token, _, _ in result}) != len(result):
+        return None
+    return tuple(result)
+
+
+def _points_space(bundle: EventBundle) -> OutcomeSpace:
+    margins: set[float] = {0.0}
+    totals: set[float] = set()
+    for market in bundle.markets:
+        if market.market_type not in POINTS_MARKET_TYPES:
+            continue
+        for _token, predicate, threshold in _points_claims(bundle, market) or ():
+            (margins if predicate.startswith("margin") else totals).add(threshold)
+    ties = any(event.ties_possible for event in bundle.events if event.league_family)
+    return build_points_space(
+        bundle.bundle_id,
+        home=bundle.participants[0],
+        away=bundle.participants[1],
+        margin_thresholds=sorted(margins),
+        total_thresholds=sorted(totals),
+        ties_possible=ties,
+    )
+
+
 def _base_view(market: CanonicalMarket) -> dict[str, Any]:
     return {
         "target_id": market.target_id,
@@ -209,6 +280,19 @@ def _base_view(market: CanonicalMarket) -> dict[str, Any]:
 
 def _market_views(bundle: EventBundle, market: CanonicalMarket) -> tuple[dict[str, Any], ...]:
     """Translate venue token shapes into affirmative mask claims."""
+    if market.market_type in POINTS_MARKET_TYPES:
+        claims = _points_claims(bundle, market)
+        if claims is None:
+            return ()
+        views = []
+        for token, predicate, threshold in claims:
+            view = _base_view(market)
+            view.pop("claims", None)
+            view["target_id"] = f"{market.target_id}#claim={token}"
+            view["predicate"] = predicate
+            view["threshold"] = threshold
+            views.append(view)
+        return tuple(views)
     event = _event_for(bundle, market)
     view = _base_view(market)
     line = market.parameters.get("line")
@@ -382,6 +466,8 @@ def _spaces(bundle: EventBundle) -> tuple[tuple[OutcomeSpace, ...], tuple[str, .
     scopes = {market.scope for market in bundle.markets}
     if SCOPE_REGULATION_FULLTIME in scopes:
         spaces.append(_score_space(bundle))
+    if SCOPE_FULL_GAME in scopes:
+        spaces.append(_points_space(bundle))
     if SCOPE_SERIES in scopes or any(
         market.market_type in {"map_winner", "total_maps", "map_handicap"}
         for market in bundle.markets

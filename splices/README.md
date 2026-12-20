@@ -65,6 +65,16 @@ sequences and discard the only venue-provable continuity. `--snapshot-max-age-se
 (default 0, disabled) enables a poller that asks for a fresh orderbook snapshot
 for markets idle that long; enabling it is a per-deployment decision.
 
+**Polymarket** subscribes in chunks of at most 250 assets: the first in the
+`market` frame, the rest as `{"operation": "subscribe"}` messages about a
+second apart, jittered by 25% (`SUBSCRIBE_*` in `splices/polymarket/splice.py`).
+A probe on 2026-12-19 found the venue's limit is per message, not per socket:
+one frame of 700 assets got a `book` for 99.6% of them, one of 800 or more for
+under 1%, silently, while 4,000 assets in 250-asset chunks on one socket got
+99.6%. The connection loop sends the later chunks between receives
+(`continue_subscription`), so arriving snapshots are read and stamped on time,
+and `subscription_sent` is written once, after the last chunk.
+
 Fidelity differs by venue and travels with the data (`delivers_deltas` on every
 `connection_opened`):
 
@@ -81,6 +91,8 @@ class BaseSplice:
     venue; record_prefix; frame_stream; delivers_deltas
     def open_connection(self) -> AsyncContextManager[Transport]
     async def send_subscription(self, transport, targets)
+    def subscription_pending(self) -> bool               # default: False
+    async def continue_subscription(self, transport, now)  # default: none
     async def send_heartbeat(self, transport)            # default: none
     async def request_stale_snapshots(self, transport, targets)  # default: none
     async def after_frame(self, transport, message)      # runs after the write
@@ -106,7 +118,7 @@ Lifecycle and faults are written into the same tape as the frames they explain, 
 | Event | Kind | When |
 |---|---|---|
 | `connection_opened` | control | after connect; carries target and metadata digests, asset ids, `clock_scope`, `delivers_deltas`, fsync interval, repaired bytes |
-| `subscription_sent` | control | after the subscribe message |
+| `subscription_sent` | control | after the subscribe message (after the last one when the subscription is chunked) |
 | `subscription_changed` | control | targets digest moved; carries added/removed, then reconnects |
 | `target_metadata_changed` | control | catalogue metadata moved while the asset subscription did not; no reconnect |
 | `connection_closing` | control | time limit or cancellation |

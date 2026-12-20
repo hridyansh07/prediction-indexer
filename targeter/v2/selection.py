@@ -166,7 +166,7 @@ def _base_market_id(claim_id: str) -> str:
     return claim_id.split("#claim=", 1)[0]
 
 
-_MONEYLINE_TYPES = frozenset({"moneyline_3way", "series_moneyline"})
+_MONEYLINE_TYPES = frozenset({"moneyline_3way", "series_moneyline", "moneyline_2way"})
 
 
 def _moneyline_volume_usd(

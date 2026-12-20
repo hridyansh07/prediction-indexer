@@ -37,6 +37,14 @@ tuple of `Outcome(key, payload)`, a `coverage`, and metadata.
   ladder (`score:<home>-<away>`). Scorelines outside the listed grid are not
   members of Omega, so coverage is `INCOMPLETE_COVERAGE` and the space cannot
   support a claim that a basket is locked.
+- `build_points_space(event_key, home=, away=, margin_thresholds=,
+  total_thresholds=, ties_possible=)`: a two-team points game (scope
+  `full_game`). Integer (margin, total) pairs are grouped by how many margin
+  and total thresholds they exceed (`points:m<rank>[=]:t<rank>`; `=` marks a
+  tie, present only when `ties_possible`). Coverage is `EXHAUSTIVE`.
+  `points_outcome_key(space, home_points, away_points)` maps a final score to
+  its key. Point masks take `predicate` (`margin_gt`, `margin_lt`, `total_gt`,
+  `total_lt`) and a `threshold` that must be one of the space's breakpoints.
 - Outcome keys are participant-independent. That is what lets a claim be
   identified globally by its key set.
 - `reachable_keys(space, prefix)` restricts a series space to the outcomes still

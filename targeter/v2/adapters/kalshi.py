@@ -18,8 +18,8 @@ from targeter.v2.models import (
     parse_timestamp,
     stable_id,
 )
-from targeter.v2.parsing import esports, products, text, traditional
-from targeter.v2.registry import ClassDefinition, GameFamily, MarketClassRegistry
+from targeter.v2.parsing import esports, leagues, products, text, traditional
+from targeter.v2.registry import ClassDefinition, GameFamily, LeagueFamily, MarketClassRegistry
 from .common import (
     JsonClient,
     _activation_evidence_sorted,
@@ -35,6 +35,10 @@ from .common import (
 )
 
 KALSHI_API = "https://external-api.kalshi.com/trade-api/v2"
+_SUB_TITLE_PAIR = re.compile(r"^\s*([A-Z0-9]+)\s+vs\s+([A-Z0-9]+)\s*\(")
+_SPREAD_SUFFIX = re.compile(r"^([A-Z]+)\d+$")
+_TITLE_PRODUCT_SUFFIX = re.compile(r"\s*:\s*[^:]*$")
+_MILESTONE_PAGES = 20
 
 
 def _kalshi_game_family(
@@ -174,8 +178,19 @@ class KalshiSportsAdapter:
                 ClassificationEvidence | None,
             ]
         ] = []
+        league_tickers: dict[str, LeagueFamily] = {
+            value: league
+            for league in self.registry.strategy.league_families
+            for mapping in league.venue_products.get(self.venue, ())
+            for value in (mapping.values or ())
+        }
+        league_series: dict[str, LeagueFamily] = {}
         for series in raw_series:
             if not isinstance(series, dict) or str(series.get("category") or "").casefold() != "sports":
+                continue
+            ticker = str(series.get("ticker") or "").strip()
+            if ticker in league_tickers:
+                league_series[ticker] = league_tickers[ticker]
                 continue
             family, evidence = _kalshi_game_family(self.registry, series)
             sport = family.sport if family else text.sport_from_labels(
@@ -212,6 +227,16 @@ class KalshiSportsAdapter:
         maximum_close = int((now + timedelta(seconds=self.registry.strategy.discovery_horizon_seconds)).timestamp())
         events: list[CanonicalEvent] = []
         markets: list[CanonicalMarket] = []
+        milestones: dict[str, tuple[Mapping[str, Any], ...]] = {}
+        if league_series:
+            milestones, milestones_complete = self._milestones(
+                client, datetime.fromtimestamp(minimum_close, tz=now.tzinfo)
+            )
+            if not milestones_complete:
+                complete = False
+                diagnostics.append(
+                    f"Kalshi milestones exceeded {_MILESTONE_PAGES} pages; league events may be missing"
+                )
         cursor: str | None = None
         seen_cursors: set[str] = set()
         pages = 0
@@ -229,6 +254,21 @@ class KalshiSportsAdapter:
                 raise ValueError("Kalshi events response is malformed")
             for raw_event in page.get("events", []):
                 if not isinstance(raw_event, dict):
+                    continue
+                league = league_series.get(str(raw_event.get("series_ticker") or ""))
+                if league is not None:
+                    league_result = self._league_event(
+                        raw_event,
+                        league,
+                        milestones,
+                        minimum_close=minimum_close,
+                        maximum_close=maximum_close,
+                    )
+                    if isinstance(league_result, TargeterDiagnostic):
+                        classification_diagnostics.append(league_result)
+                    elif league_result is not None:
+                        events.append(league_result[0])
+                        markets.extend(league_result[1])
                     continue
                 matched = definitions.get(str(raw_event.get("series_ticker") or ""))
                 if matched is None:
@@ -401,6 +441,225 @@ class KalshiSportsAdapter:
             diagnostics=tuple(diagnostics),
             classification_diagnostics=tuple(classification_diagnostics),
             requests=requests_after - requests_before,
+        )
+
+    def _milestones(
+        self, client: JsonClient, minimum_start: datetime
+    ) -> tuple[dict[str, tuple[Mapping[str, Any], ...]], bool]:
+        """Index Sports milestones by every event ticker they name.
+
+        A milestone is Kalshi's structured record of one game: its scheduled
+        ``start_date``, its ``details.league``, and the event tickers it
+        covers. The events catalogue only carries an expected expiration,
+        which is not a start time, so league events take activation from here.
+        """
+        index: dict[str, list[Mapping[str, Any]]] = {}
+        cursor: str | None = None
+        seen: set[str] = set()
+        for _page in range(_MILESTONE_PAGES):
+            params: dict[str, Any] = {
+                "category": "Sports",
+                "minimum_start_date": _iso(minimum_start),
+                "limit": 500,
+            }
+            if cursor:
+                params["cursor"] = cursor
+            payload = _data(client.get_json(KALSHI_API, "/milestones", params=params))
+            if not isinstance(payload, dict) or not isinstance(payload.get("milestones", []), list):
+                raise ValueError("Kalshi milestones response is malformed")
+            for milestone in payload.get("milestones", []):
+                if not isinstance(milestone, dict) or not milestone.get("id"):
+                    continue
+                details = milestone.get("details") if isinstance(milestone.get("details"), dict) else {}
+                tickers = {
+                    str(item)
+                    for key in ("primary_event_tickers", "related_event_tickers")
+                    for item in (milestone.get(key) or [])
+                    if item
+                }
+                if details.get("main_game_event_ticker"):
+                    tickers.add(str(details["main_game_event_ticker"]))
+                for ticker in tickers:
+                    index.setdefault(ticker, []).append(milestone)
+            cursor = str(payload.get("cursor") or "")
+            if not cursor:
+                return {key: tuple(value) for key, value in index.items()}, True
+            if cursor in seen:
+                raise ValueError("Kalshi repeated milestones cursor")
+            seen.add(cursor)
+        return {key: tuple(value) for key, value in index.items()}, False
+
+    def _league_event(
+        self,
+        raw_event: Mapping[str, Any],
+        league: LeagueFamily,
+        milestones: Mapping[str, tuple[Mapping[str, Any], ...]],
+        *,
+        minimum_close: int,
+        maximum_close: int,
+    ) -> tuple[CanonicalEvent, list[CanonicalMarket]] | TargeterDiagnostic | None:
+        event_id = str(raw_event.get("event_ticker") or "")
+        source_ref = f"/events/{event_id}" if event_id else "/events"
+
+        def diagnostic(code: str, **details: object) -> TargeterDiagnostic:
+            return TargeterDiagnostic(
+                code, self.venue, source_ref, "warning", False,
+                {"league": league.id, **details},
+            )
+
+        candidates = {str(item.get("id")): item for item in milestones.get(event_id, ())}
+        if len(candidates) != 1:
+            return diagnostic(
+                "league_milestone_missing" if not candidates else "league_milestone_ambiguous",
+                milestone_ids=sorted(candidates),
+            )
+        milestone = next(iter(candidates.values()))
+        details = milestone.get("details") if isinstance(milestone.get("details"), dict) else {}
+        if str(details.get("league") or "") not in league.kalshi_milestone_leagues:
+            return diagnostic("league_milestone_mismatch", milestone_league=str(details.get("league") or ""))
+        activation = parse_timestamp(milestone.get("start_date"))
+        if activation is None:
+            return diagnostic("league_milestone_without_start")
+        if not minimum_close <= activation.timestamp() <= maximum_close:
+            return None
+
+        title = str(raw_event.get("title") or "")
+        names = _TITLE_PRODUCT_SUFFIX.sub("", title) if ":" in title else title
+        pieces = re.split(r"\s+vs\.?\s+", names.strip())
+        abbreviations = _SUB_TITLE_PAIR.match(str(raw_event.get("sub_title") or ""))
+        if len(pieces) != 2 or abbreviations is None or not all(piece.strip() for piece in pieces):
+            return diagnostic("participant_parse_failed", title=title, sub_title=str(raw_event.get("sub_title") or ""))
+        participants = (pieces[0].strip(), pieces[1].strip())
+        if not _participants_usable(participants):
+            return diagnostic("participant_parse_failed", title=title)
+        codes = (abbreviations.group(1), abbreviations.group(2))
+        variants = [[participants[0], codes[0]], [participants[1], codes[1]]]
+        # "POR Trail Blazers at CHA Hornets": a milestone side that leads
+        # with one participant's own code also names that team's nickname.
+        for side in re.split(r"\s+at\s+", str(milestone.get("title") or "")):
+            words = side.split()
+            if len(words) > 1 and words[0] in codes and codes[0] != codes[1]:
+                variants[codes.index(words[0])].append(" ".join(words[1:]))
+        definition_id = next(
+            (
+                mapping.canonical_class
+                for mapping in league.venue_products.get(self.venue, ())
+                if str(raw_event.get("series_ticker") or "") in (mapping.values or ())
+            ),
+            None,
+        )
+        if definition_id is None:
+            return None
+        definition = self.registry.definition(definition_id)
+        event = CanonicalEvent(
+            venue=self.venue,
+            venue_event_id=event_id,
+            sport=league.sport,
+            league=league.id,
+            title=title,
+            participants=participants,
+            activation_at=activation,
+            status="open",
+            source_ref=source_ref,
+            fragment_type=definition.id,
+            activation_evidence=(
+                ActivationEvidence(
+                    instant=activation,
+                    source_kind="structured",
+                    source_field="milestone.start_date",
+                    primary=True,
+                ),
+            ),
+            league_family=league.id,
+            participant_variants=tuple(leagues.unique_names(*item) for item in variants),
+            ties_possible=league.ties_possible,
+            raw=raw_event,
+        )
+        event_markets = []
+        for raw_market in raw_event.get("markets", []):
+            if not isinstance(raw_market, dict):
+                continue
+            market = self._league_market(event, raw_market, definition, codes)
+            if market is not None:
+                event_markets.append(market)
+        if not event_markets:
+            return None
+        return event, event_markets
+
+    def _league_market(
+        self,
+        event: CanonicalEvent,
+        raw: Mapping[str, Any],
+        definition: ClassDefinition,
+        codes: tuple[str, str],
+    ) -> CanonicalMarket | None:
+        """Read one Kalshi points contract as a single structured claim.
+
+        A side comes from the ticker's own team code and must agree with the
+        affirmative subtitle; a line comes from ``floor_strike`` with
+        ``strike_type`` ``greater`` and must be a half point. Anything else is
+        not a market this class understands, so it is dropped rather than
+        guessed.
+        """
+        ticker = str(raw.get("ticker") or "")
+        suffix = ticker.rsplit("-", 1)[-1] if "-" in ticker else ""
+        label = str(raw.get("yes_sub_title") or "")
+        claim: dict[str, Any]
+        if definition.market_type == "moneyline_2way":
+            if suffix not in codes or codes[0] == codes[1]:
+                return None
+            side = codes.index(suffix)
+            if leagues.name_tokens(label) != leagues.name_tokens(event.participants[side]):
+                return None
+            claim = {"token": 0, "kind": "win", "side": side}
+        elif definition.market_type == "point_spread":
+            match = _SPREAD_SUFFIX.match(suffix)
+            line = leagues.half_point_line(raw.get("floor_strike"))
+            if (
+                match is None
+                or match.group(1) not in codes
+                or codes[0] == codes[1]
+                or line is None
+                or line <= 0
+                or str(raw.get("strike_type") or "") != "greater"
+            ):
+                return None
+            side = codes.index(match.group(1))
+            if not leagues.names_agree(label, event.participants[side]):
+                return None
+            claim = {"token": 0, "kind": "cover", "side": side, "handicap": -line}
+        elif definition.market_type == "total_points":
+            line = leagues.half_point_line(raw.get("floor_strike"))
+            if line is None or line <= 0 or str(raw.get("strike_type") or "") != "greater":
+                return None
+            claim = {"token": 0, "kind": "over", "line": line}
+        else:
+            return None
+        rules = "\n\n".join(
+            part for part in (str(raw.get("rules_primary") or "").strip(), str(raw.get("rules_secondary") or "").strip()) if part
+        ) or None
+        return CanonicalMarket(
+            venue=self.venue,
+            venue_market_id=ticker,
+            venue_event_id=event.venue_event_id,
+            canonical_class=definition.id,
+            market_type=definition.market_type,
+            scope=definition.scope,
+            title=str(raw.get("title") or ticker),
+            parameters={"claims": [claim]},
+            subscription_ids=(ticker,),
+            outcome_labels=(label or "Yes",),
+            status=str(raw.get("status") or "open").casefold(),
+            accepting_orders=str(raw.get("status") or "active").casefold() in {"active", "open"},
+            rules_text=rules,
+            rules_hash=_rules_hash(rules),
+            created_at=parse_timestamp(raw.get("created_time")),
+            volume_24h=finite_number(raw.get("volume_24h_fp")),
+            volume_total=finite_number(raw.get("volume_fp")),
+            volume_total_usd=_kalshi_traded_usd(raw),
+            liquidity=None,
+            source_ref=f"/markets/{ticker}",
+            raw=raw,
         )
 
     def _market(

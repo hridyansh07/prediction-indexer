@@ -1,9 +1,12 @@
 {
-  "version": 1,
+  "version": 2,
   "note": "Static venue-catalogue mapping shipped inside the Targeter image. Changes only when a venue's data format or product set changes, or a game is added; never per strategy or consumer.",
   "sports": [
     "soccer",
-    "esports"
+    "esports",
+    "basketball",
+    "american_football",
+    "ice_hockey"
   ],
   "polymarket_tags": [
     "soccer",
@@ -156,6 +159,55 @@
       "sport": "esports",
       "market_type": "total_maps",
       "scope": "series",
+      "venue_patterns": {}
+    },
+    {
+      "id": "basketball.moneyline",
+      "sport": "basketball",
+      "market_type": "moneyline_2way",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "basketball.spread",
+      "sport": "basketball",
+      "market_type": "point_spread",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "basketball.total",
+      "sport": "basketball",
+      "market_type": "total_points",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "american_football.moneyline",
+      "sport": "american_football",
+      "market_type": "moneyline_2way",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "american_football.spread",
+      "sport": "american_football",
+      "market_type": "point_spread",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "american_football.total",
+      "sport": "american_football",
+      "market_type": "total_points",
+      "scope": "full_game",
+      "venue_patterns": {}
+    },
+    {
+      "id": "ice_hockey.moneyline",
+      "sport": "ice_hockey",
+      "market_type": "moneyline_2way",
+      "scope": "full_game",
       "venue_patterns": {}
     }
   ],
@@ -577,6 +629,290 @@
               "map_handicap"
             ],
             "canonical_class": "esports.map_handicap"
+          }
+        ]
+      }
+    }
+  ],
+  "league_families": [
+    {
+      "id": "nba",
+      "sport": "basketball",
+      "ties_possible": false,
+      "polymarket_tags": [
+        "nba"
+      ],
+      "polymarket_team_leagues": [
+        "nba"
+      ],
+      "kalshi_milestone_leagues": [
+        "NBA"
+      ],
+      "venue_products": {
+        "kalshi": [
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNBAGAME"
+            ],
+            "canonical_class": "basketball.moneyline"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNBASPREAD"
+            ],
+            "canonical_class": "basketball.spread"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNBATOTAL"
+            ],
+            "canonical_class": "basketball.total"
+          }
+        ],
+        "polymarket": [
+          {
+            "field": "sports_market_type",
+            "values": [
+              "moneyline"
+            ],
+            "canonical_class": "basketball.moneyline"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "spreads"
+            ],
+            "canonical_class": "basketball.spread"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "totals"
+            ],
+            "canonical_class": "basketball.total"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ncaa_mens_basketball",
+      "sport": "basketball",
+      "ties_possible": false,
+      "polymarket_tags": [
+        "ncaa-basketball"
+      ],
+      "polymarket_team_leagues": [
+        "cbb"
+      ],
+      "kalshi_milestone_leagues": [
+        "NCAAMB"
+      ],
+      "venue_products": {
+        "kalshi": [
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAMBGAME"
+            ],
+            "canonical_class": "basketball.moneyline"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAMBSPREAD"
+            ],
+            "canonical_class": "basketball.spread"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAMBTOTAL"
+            ],
+            "canonical_class": "basketball.total"
+          }
+        ],
+        "polymarket": [
+          {
+            "field": "sports_market_type",
+            "values": [
+              "moneyline"
+            ],
+            "canonical_class": "basketball.moneyline"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "spreads"
+            ],
+            "canonical_class": "basketball.spread"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "totals"
+            ],
+            "canonical_class": "basketball.total"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nfl",
+      "sport": "american_football",
+      "ties_possible": true,
+      "polymarket_tags": [
+        "nfl"
+      ],
+      "polymarket_team_leagues": [
+        "nfl"
+      ],
+      "kalshi_milestone_leagues": [
+        "NFL"
+      ],
+      "venue_products": {
+        "kalshi": [
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNFLGAME"
+            ],
+            "canonical_class": "american_football.moneyline"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNFLSPREAD"
+            ],
+            "canonical_class": "american_football.spread"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNFLTOTAL"
+            ],
+            "canonical_class": "american_football.total"
+          }
+        ],
+        "polymarket": [
+          {
+            "field": "sports_market_type",
+            "values": [
+              "moneyline"
+            ],
+            "canonical_class": "american_football.moneyline"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "spreads"
+            ],
+            "canonical_class": "american_football.spread"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "totals"
+            ],
+            "canonical_class": "american_football.total"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ncaa_football",
+      "sport": "american_football",
+      "ties_possible": true,
+      "polymarket_tags": [
+        "cfb"
+      ],
+      "polymarket_team_leagues": [
+        "cfb"
+      ],
+      "kalshi_milestone_leagues": [
+        "NCAAFB"
+      ],
+      "venue_products": {
+        "kalshi": [
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAFGAME"
+            ],
+            "canonical_class": "american_football.moneyline"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAFSPREAD"
+            ],
+            "canonical_class": "american_football.spread"
+          },
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNCAAFTOTAL"
+            ],
+            "canonical_class": "american_football.total"
+          }
+        ],
+        "polymarket": [
+          {
+            "field": "sports_market_type",
+            "values": [
+              "moneyline"
+            ],
+            "canonical_class": "american_football.moneyline"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "spreads"
+            ],
+            "canonical_class": "american_football.spread"
+          },
+          {
+            "field": "sports_market_type",
+            "values": [
+              "totals"
+            ],
+            "canonical_class": "american_football.total"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nhl",
+      "sport": "ice_hockey",
+      "ties_possible": false,
+      "polymarket_tags": [
+        "nhl"
+      ],
+      "polymarket_team_leagues": [
+        "nhl"
+      ],
+      "kalshi_milestone_leagues": [
+        "NHL"
+      ],
+      "venue_products": {
+        "kalshi": [
+          {
+            "field": "series_ticker",
+            "values": [
+              "KXNHLGAME"
+            ],
+            "canonical_class": "ice_hockey.moneyline"
+          }
+        ],
+        "polymarket": [
+          {
+            "field": "sports_market_type",
+            "values": [
+              "moneyline"
+            ],
+            "canonical_class": "ice_hockey.moneyline"
           }
         ]
       }

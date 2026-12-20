@@ -228,6 +228,56 @@ explicit `EDT`/`EST` must match the date's offset); all clauses in an event
 must agree, otherwise `conflicting_rule_times` and no rule evidence. Rule
 evidence never overwrites structured time.
 
+## Points-game leagues
+
+The catalogue's `league_families` is the classification authority for
+two-team points games: NBA, NCAA men's basketball, NFL, NCAA football and NHL.
+A family names its sport, whether a regulation-plus-overtime tie can settle
+(`ties_possible`, true for American football, where both venues pay a tie
+50/50), and one structured key per venue:
+
+- Kalshi: `details.league` of the `/milestones` record that lists the event,
+  plus `series_ticker` products (`KXNBAGAME`, `KXNBASPREAD`, ...).
+- Polymarket: a tag slug for discovery, the league on both `teams[]` entries,
+  and `sportsMarketType` products (`moneyline`, `spreads`, `totals`).
+
+Points classes (`moneyline_2way`, `point_spread`, `total_points`) have scope
+`full_game` and no `venue_patterns`: they are mapped only through a league
+family, and a points class no family maps is a catalogue error. Each venue has
+exactly one moneyline product per family. NHL maps the moneyline only, because
+a shootout goal makes spread and total settlement venue-specific.
+
+Activation is the Kalshi milestone `start_date` and the Polymarket
+`startTime`. Kalshi `occurrence_datetime` and `expected_expiration_time` are
+not start times and are never read. An event whose milestone is missing,
+ambiguous, from another league or without a start is reported
+(`league_milestone_*`) instead of guessed. Polymarket events whose teams are not
+in the family's league (`league_team_mismatch`), or whose title participants do
+not map to exactly one team (`participant_team_unresolved`), are reported too.
+
+Markets carry claims in `parameters.claims`, one per token: `win` (side),
+`cover` (side, handicap) or `over`/`under` (line). Lines must be half points;
+an integer line can push and is not read. A Kalshi product's team code must
+agree with its subtitle's team, and a Polymarket spread must name the team in
+its first outcome; anything else is unclassified.
+
+Team names differ across venues (`Portland` / `Trail Blazers`, `Ohio St.` /
+`Ohio State Buckeyes`), and abbreviations disagree too (`CGY` / `cal`), so
+identity uses no team table. A Polymarket event joins a Kalshi fixture when the
+fixtures share the league family, start within `event_time_tolerance_seconds`,
+and pair both teams one-to-one by published names (`parsing/leagues.py`): over
+their shared length every token of one name is a prefix of the other's. A
+token-for-token agreement outranks a prefix-only one, so `South Dakota` /
+`South Dakota St.` resolves. If no pairing beats every other, the event is
+isolated with `league_fixture_ambiguous`. Home/away orientation is not
+required, because neutral-site games list it differently on the two venues.
+A school one venue names by a nickname only (`Boston University` / `Boston
+Terriers`) stays unmatched: a visible false negative.
+
+The outcome space is `build_points_space` over integer (margin, total) pairs,
+grouped by which margin and total thresholds they exceed. Its breakpoints are
+the bundle's own lines plus margin 0, and its coverage is `EXHAUSTIVE`.
+
 ## Matching
 
 `matching.match_events` operates on anchors first, then siblings.
@@ -420,7 +470,7 @@ Offline and contract-shaped; no live APIs and no frozen vendor responses.
 ```bash
 .venv/bin/python -m unittest tests.test_targeter_v2 tests.test_targeter_v2_lol \
   tests.test_targeter_v2_esports_games tests.test_targeter_v2_selection_config \
-  tests.test_masks
+  tests.test_targeter_v2_us_sports tests.test_masks
 ```
 
 A live acceptance pass is `targeter/run_v2.py --mode shadow --no-response-cache`

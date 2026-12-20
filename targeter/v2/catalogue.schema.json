@@ -72,6 +72,13 @@
       "items": {
         "$ref": "#/$defs/game_family"
       }
+    },
+    "league_families": {
+      "description": "Points-game leagues (NBA, NFL, ...) matched by structured venue evidence; see SELECTION.md.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/league_family"
+      }
     }
   },
   "$defs": {
@@ -108,7 +115,7 @@
           "type": "string"
         },
         "venue_patterns": {
-          "description": "venue -> vendor field -> regular expressions (case-insensitive search). May be empty only for esports classes mapped by game_families.",
+          "description": "venue -> vendor field -> regular expressions (case-insensitive search). May be empty only for esports classes mapped by game_families, and must be empty for points classes (moneyline_2way, point_spread, total_points) mapped by league_families.",
           "type": "object",
           "propertyNames": {
             "$ref": "#/$defs/venue"
@@ -249,6 +256,132 @@
         "canonical_class": {
           "description": "A market_classes id.",
           "type": "string"
+        }
+      }
+    },
+    "league_family": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sport",
+        "ties_possible",
+        "polymarket_tags",
+        "polymarket_team_leagues",
+        "kalshi_milestone_leagues",
+        "venue_products"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+        },
+        "sport": {
+          "description": "A catalogue points sport (not soccer or esports).",
+          "type": "string"
+        },
+        "ties_possible": {
+          "description": "Whether a final score can be level; a level score belongs to no team's win.",
+          "type": "boolean"
+        },
+        "polymarket_tags": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "polymarket_team_leagues": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "kalshi_milestone_leagues": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "venue_products": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kalshi",
+            "polymarket"
+          ],
+          "properties": {
+            "kalshi": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "canonical_class"
+                ],
+                "properties": {
+                  "field": {
+                    "const": "series_ticker"
+                  },
+                  "values": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "canonical_class": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "polymarket": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "canonical_class"
+                ],
+                "properties": {
+                  "field": {
+                    "const": "sports_market_type"
+                  },
+                  "values": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "canonical_class": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

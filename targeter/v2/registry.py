@@ -28,6 +28,7 @@ TOP_LEVEL_KEYS = frozenset({
 CATALOGUE_KEYS = frozenset({
     "version", "note", "sports", "polymarket_tags", "limitless_category_ids",
     "participant_aliases", "known_rule_templates", "market_classes", "game_families",
+    "league_families",
 })
 DEFAULT_CATALOGUE_PATH = Path(__file__).with_name("catalogue.json")
 SELECTION_KEYS = frozenset({
@@ -48,6 +49,13 @@ GAME_FAMILY_KEYS = frozenset({
     "id", "sport", "topology", "polymarket_game_tags", "venue_game_aliases", "venue_products",
 })
 PRODUCT_MAPPING_KEYS = frozenset({"field", "values", "patterns", "canonical_class"})
+LEAGUE_FAMILY_KEYS = frozenset({
+    "id", "sport", "ties_possible", "polymarket_tags", "polymarket_team_leagues",
+    "kalshi_milestone_leagues", "venue_products",
+})
+LEAGUE_FAMILY_VENUE_FIELDS = {"kalshi": "series_ticker", "polymarket": "sports_market_type"}
+LEAGUE_MARKET_TYPES = frozenset({"moneyline_2way", "point_spread", "total_points"})
+LEAGUE_ANCHOR_TYPE = "moneyline_2way"
 RANKING_KEY_NAMES = (
     "venue_coverage", "cross_venue_relationships", "market_class_breadth", "activity",
     "moneyline_volume_usd", "activation_time", "game_priority",
@@ -97,6 +105,25 @@ class GameFamily:
     topology: str
     polymarket_game_tags: tuple[str, ...]
     venue_game_aliases: Mapping[str, tuple[str, ...]]
+    venue_products: Mapping[str, tuple[ProductMapping, ...]]
+
+
+@dataclass(frozen=True)
+class LeagueFamily:
+    """One points-game league whose fixtures are matched by structured evidence.
+
+    A Kalshi series belongs to the league by exact ticker, confirmed by the
+    milestone's league label; a Polymarket event belongs by tag, confirmed by
+    every team's league. Products map by exact Kalshi series ticker and exact
+    Polymarket ``sportsMarketType``.
+    """
+
+    id: str
+    sport: str
+    ties_possible: bool
+    polymarket_tags: tuple[str, ...]
+    polymarket_team_leagues: tuple[str, ...]
+    kalshi_milestone_leagues: tuple[str, ...]
     venue_products: Mapping[str, tuple[ProductMapping, ...]]
 
 
@@ -155,6 +182,7 @@ class Strategy:
     game_families: tuple[GameFamily, ...]
     known_rule_templates: frozenset[str]
     source_path: str
+    league_families: tuple[LeagueFamily, ...] = ()
     # Selection config V1 (docs/specs/TARGETER_SELECTION_CONFIG_V1.md); None = not configured.
     scope: ScopeConfig | None = None
     maximum_markets_per_bundle: int | None = None
@@ -190,6 +218,15 @@ class MarketClassRegistry:
         self.strategy = strategy
         self.by_id = {definition.id: definition for definition in strategy.classes}
         self.family_by_id = {family.id: family for family in strategy.game_families}
+        self.league_by_id = {family.id: family for family in strategy.league_families}
+        for league in strategy.league_families:
+            for mappings in league.venue_products.values():
+                for mapping in mappings:
+                    if mapping.canonical_class not in self.by_id:
+                        raise StrategyError(
+                            f"league_family {league.id} references unknown canonical class: "
+                            f"{mapping.canonical_class}"
+                        )
         # Validate that all canonical_classes referenced in game_families actually exist
         for family in strategy.game_families:
             for venue, mappings in family.venue_products.items():
@@ -211,6 +248,9 @@ class MarketClassRegistry:
 
     def game_family(self, identifier: str) -> GameFamily | None:
         return self.family_by_id.get(identifier)
+
+    def league_family(self, identifier: str) -> LeagueFamily | None:
+        return self.league_by_id.get(identifier)
 
 
 def _positive_integer(document: Mapping[str, Any], key: str) -> int:
@@ -410,6 +450,124 @@ def _load_game_families(document: Mapping[str, Any], sports: list[str]) -> tuple
         
     return tuple(families)
 
+def _load_league_families(
+    document: Mapping[str, Any],
+    sports: list[str],
+    classes: Mapping[str, ClassDefinition],
+    game_tags: frozenset[str],
+) -> tuple[LeagueFamily, ...]:
+    raw_families = document.get("league_families", [])
+    if not isinstance(raw_families, list):
+        raise StrategyError("league_families must be an array")
+    families: list[LeagueFamily] = []
+    seen: set[str] = set()
+    tag_owner: dict[str, str] = {}
+    team_league_owner: dict[str, str] = {}
+    milestone_owner: dict[str, str] = {}
+    value_owner: dict[tuple[str, str], str] = {}
+    for index, item in enumerate(raw_families):
+        if not isinstance(item, dict):
+            raise StrategyError(f"league_family {index} must be an object")
+        unknown = sorted(set(item) - LEAGUE_FAMILY_KEYS)
+        if unknown:
+            raise StrategyError(f"league_family {index} has unknown fields: {', '.join(unknown)}")
+        identifier = item.get("id")
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", identifier):
+            raise StrategyError(f"league_family {index} id must be lower snake case")
+        if identifier in seen:
+            raise StrategyError(f"duplicate league_family id: {identifier}")
+        seen.add(identifier)
+        sport = item.get("sport")
+        if sport not in sports or sport in {"esports", "soccer"}:
+            raise StrategyError(f"league_family {identifier} sport must be a catalogue points sport")
+        ties_possible = item.get("ties_possible")
+        if not isinstance(ties_possible, bool):
+            raise StrategyError(f"league_family {identifier} ties_possible must be a boolean")
+
+        def labels(key: str, *, lower: bool, owner: dict[str, str]) -> tuple[str, ...]:
+            raw = item.get(key)
+            if not isinstance(raw, list) or not raw or not all(isinstance(v, str) and v.strip() for v in raw):
+                raise StrategyError(f"league_family {identifier} {key} must be a non-empty string array")
+            values = tuple(_normalized_alias(v) if lower else v.strip() for v in raw)
+            if len(set(values)) != len(values):
+                raise StrategyError(f"league_family {identifier} {key} has duplicates")
+            for value in values:
+                if owner.get(value, identifier) != identifier:
+                    raise StrategyError(f"league_family {key} value {value!r} collides across leagues")
+                owner[value] = identifier
+            return values
+
+        polymarket_tags = labels("polymarket_tags", lower=True, owner=tag_owner)
+        for tag in polymarket_tags:
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", tag) or tag in game_tags:
+                raise StrategyError(f"league_family {identifier} has invalid polymarket tag {tag!r}")
+        team_leagues = labels("polymarket_team_leagues", lower=True, owner=team_league_owner)
+        milestone_leagues = labels("kalshi_milestone_leagues", lower=False, owner=milestone_owner)
+
+        raw_products = item.get("venue_products")
+        if not isinstance(raw_products, dict) or set(raw_products) != set(LEAGUE_FAMILY_VENUE_FIELDS):
+            raise StrategyError(
+                f"league_family {identifier} venue_products must name exactly kalshi and polymarket"
+            )
+        venue_products: dict[str, tuple[ProductMapping, ...]] = {}
+        for venue in sorted(raw_products):
+            products = raw_products[venue]
+            if not isinstance(products, list) or not products:
+                raise StrategyError(f"league_family {identifier} venue {venue} products must be a non-empty array")
+            mappings: list[ProductMapping] = []
+            anchors = 0
+            for m_index, mapping in enumerate(products):
+                if not isinstance(mapping, dict) or set(mapping) != {"field", "values", "canonical_class"}:
+                    raise StrategyError(
+                        f"league_family {identifier} {venue} mapping {m_index} needs exactly "
+                        "field, values and canonical_class"
+                    )
+                if mapping["field"] != LEAGUE_FAMILY_VENUE_FIELDS[venue]:
+                    raise StrategyError(
+                        f"league_family {identifier} {venue} mapping uses unallowed field {mapping['field']}"
+                    )
+                definition = classes.get(mapping["canonical_class"])
+                if definition is None:
+                    raise StrategyError(
+                        f"league_family {identifier} references unknown canonical class: "
+                        f"{mapping['canonical_class']}"
+                    )
+                if definition.sport != sport or definition.market_type not in LEAGUE_MARKET_TYPES:
+                    raise StrategyError(
+                        f"league_family {identifier} class {definition.id} is not a {sport} points class"
+                    )
+                anchors += definition.market_type == LEAGUE_ANCHOR_TYPE
+                raw_values = mapping["values"]
+                if not isinstance(raw_values, list) or not raw_values or not all(
+                    isinstance(v, str) and v.strip() for v in raw_values
+                ):
+                    raise StrategyError(
+                        f"league_family {identifier} {venue} mapping {m_index} values must be a non-empty string array"
+                    )
+                values = tuple(v.strip() if venue == "kalshi" else _normalized_alias(v) for v in raw_values)
+                if len(set(values)) != len(values):
+                    raise StrategyError(f"league_family {identifier} {venue} mapping {m_index} has duplicate values")
+                for value in values:
+                    key = (venue, value) if venue == "kalshi" else (f"{venue}:{identifier}", value)
+                    if key in value_owner:
+                        raise StrategyError(
+                            f"league_family {identifier} {venue} value {value!r} is mapped twice"
+                        )
+                    value_owner[key] = definition.id
+                mappings.append(ProductMapping(mapping["field"], values, None, definition.id))
+            if anchors != 1:
+                raise StrategyError(
+                    f"league_family {identifier} {venue} needs exactly one moneyline_2way mapping"
+                )
+            venue_products[venue] = tuple(mappings)
+        families.append(
+            LeagueFamily(
+                identifier, sport, ties_possible, polymarket_tags, team_leagues,
+                milestone_leagues, venue_products,
+            )
+        )
+    return tuple(families)
+
 
 def _optional_positive_integer(document: Mapping[str, Any], key: str) -> int | None:
     if key not in document:
@@ -568,6 +726,7 @@ class Catalogue:
     classes: tuple[ClassDefinition, ...]
     game_families: tuple[GameFamily, ...]
     known_rule_templates: frozenset[str]
+    league_families: tuple[LeagueFamily, ...] = ()
 
 
 def _read_json_object(path: Path, label: str) -> tuple[dict[str, Any], bytes]:
@@ -625,8 +784,16 @@ def load_catalogue(path: Path = DEFAULT_CATALOGUE_PATH) -> Catalogue:
         if sport not in sports or not isinstance(market_type, str) or not isinstance(scope, str):
             raise StrategyError(f"market class {identifier} has invalid sport/type/scope")
         raw_patterns = item.get("venue_patterns")
-        if not isinstance(raw_patterns, dict) or (not raw_patterns and sport != "esports"):
+        if not isinstance(raw_patterns, dict):
             raise StrategyError(f"market class {identifier} needs venue_patterns")
+        # Empty patterns are legal only for classes a family classifies:
+        # esports game families, or the points classes checked below.
+        if not raw_patterns and sport != "esports" and market_type not in LEAGUE_MARKET_TYPES:
+            raise StrategyError(f"market class {identifier} needs venue_patterns")
+        if market_type in LEAGUE_MARKET_TYPES and (raw_patterns or scope != "full_game"):
+            raise StrategyError(
+                f"market class {identifier}: points classes take no venue_patterns and scope full_game"
+            )
         venue_patterns: dict[str, dict[str, tuple[str, ...]]] = {}
         for venue, fields in raw_patterns.items():
             if venue not in ("kalshi", "polymarket", "limitless") or not isinstance(fields, dict):
@@ -652,6 +819,25 @@ def load_catalogue(path: Path = DEFAULT_CATALOGUE_PATH) -> Catalogue:
         )
 
     game_families = _load_game_families(document, sports)
+    league_families = _load_league_families(
+        document,
+        sports,
+        {definition.id: definition for definition in classes},
+        frozenset(tag for family in game_families for tag in family.polymarket_game_tags),
+    )
+    referenced = {
+        mapping.canonical_class
+        for family in league_families
+        for mappings in family.venue_products.values()
+        for mapping in mappings
+    }
+    unreferenced = sorted(
+        definition.id
+        for definition in classes
+        if definition.market_type in LEAGUE_MARKET_TYPES and definition.id not in referenced
+    )
+    if unreferenced:
+        raise StrategyError(f"points classes no league_family maps: {', '.join(unreferenced)}")
 
     tags = document.get("polymarket_tags")
     if not isinstance(tags, list) or not tags or not all(isinstance(item, str) for item in tags):
@@ -701,6 +887,7 @@ def load_catalogue(path: Path = DEFAULT_CATALOGUE_PATH) -> Catalogue:
         classes=tuple(classes),
         game_families=game_families,
         known_rule_templates=frozenset(known),
+        league_families=league_families,
     )
 
 
@@ -727,6 +914,9 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
     # Only the strategy's sports are resolved; other catalogue entries are inert.
     classes = [definition for definition in catalogue.classes if definition.sport in sports]
     game_families = tuple(family for family in catalogue.game_families if family.sport in sports)
+    league_families = tuple(
+        family for family in catalogue.league_families if family.sport in sports
+    )
     selection = document.get("selection")
     if not isinstance(selection, dict):
         raise StrategyError("selection must be an object")
@@ -795,6 +985,7 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
         participant_aliases=catalogue.participant_aliases,
         classes=tuple(classes),
         game_families=game_families,
+        league_families=league_families,
         known_rule_templates=catalogue.known_rule_templates,
         source_path=str(path),
         scope=scope,

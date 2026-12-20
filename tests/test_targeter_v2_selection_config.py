@@ -993,6 +993,9 @@ class CatalogueTests(unittest.TestCase):
         )
         self.assertEqual([d.id for d in strategy.classes], [c["id"] for c in catalogue["market_classes"]])
         self.assertEqual([f.id for f in strategy.game_families], [f["id"] for f in catalogue["game_families"]])
+        self.assertEqual(
+            [f.id for f in strategy.league_families], [f["id"] for f in catalogue["league_families"]]
+        )
         self.assertEqual(strategy.polymarket_tags, tuple(catalogue["polymarket_tags"]))
 
     def test_strategy_files_cannot_carry_catalogue_fields(self) -> None:

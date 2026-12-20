@@ -3,7 +3,10 @@
   "note": "Sports-first event selection. Admission uses normalized dollar/USDC moneyline volume; vendor-native contract counts remain diagnostics only.",
   "sports": [
     "soccer",
-    "esports"
+    "esports",
+    "basketball",
+    "american_football",
+    "ice_hockey"
   ],
   "selection": {
     "minimum_venues": 2,

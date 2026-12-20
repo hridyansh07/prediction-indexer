@@ -26,7 +26,10 @@
       "items": {
         "enum": [
           "soccer",
-          "esports"
+          "esports",
+          "basketball",
+          "american_football",
+          "ice_hockey"
         ]
       }
     },
@@ -173,7 +176,10 @@
           "items": {
             "enum": [
               "soccer",
-              "esports"
+              "esports",
+              "basketball",
+              "american_football",
+              "ice_hockey"
             ]
           }
         },
@@ -206,7 +212,14 @@
               "esports.series_moneyline",
               "esports.map_winner",
               "esports.map_handicap",
-              "esports.total_maps"
+              "esports.total_maps",
+              "basketball.moneyline",
+              "basketball.spread",
+              "basketball.total",
+              "american_football.moneyline",
+              "american_football.spread",
+              "american_football.total",
+              "ice_hockey.moneyline"
             ]
           }
         }
@@ -293,7 +306,14 @@
                   "esports.series_moneyline",
                   "esports.map_winner",
                   "esports.map_handicap",
-                  "esports.total_maps"
+                  "esports.total_maps",
+                  "basketball.moneyline",
+                  "basketball.spread",
+                  "basketball.total",
+                  "american_football.moneyline",
+                  "american_football.spread",
+                  "american_football.total",
+                  "ice_hockey.moneyline"
                 ]
               },
               "additionalProperties": {

@@ -3,7 +3,10 @@
   "note": "Example: the single best Counter-Strike 2 event, compared by moneyline volume first. A consumer-specific strategy file: venue mapping comes from the catalogue in the Targeter image. Admission gates are identical to the shipped configs/targeter_v2.json.",
   "sports": [
     "soccer",
-    "esports"
+    "esports",
+    "basketball",
+    "american_football",
+    "ice_hockey"
   ],
   "selection": {
     "minimum_venues": 2,
