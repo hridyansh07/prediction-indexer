@@ -48,11 +48,13 @@ impl Snapshot {
                 "market_id",
                 "yes_dollars_fp",
                 "no_dollars_fp",
+                "clock",
             ])?;
         } else {
-            msg.checked_fields(&["market_ticker", "market_id", "yes", "no"])?;
+            msg.checked_fields(&["market_ticker", "market_id", "yes", "no", "clock"])?;
         }
         snapshot_market_id(msg.get("market_id"))?;
+        optional_nonnegative_u64(msg.get("clock"), "invalid_clock")?;
         let (yes, no) = if modern {
             (
                 levels(msg.get("yes_dollars_fp"), config, false, &instrument)?,
@@ -141,6 +143,7 @@ impl RelativeDelta {
             "subaccount",
             "ts",
             "ts_ms",
+            "clock",
         ])?;
         let instrument = instrument(msg)?;
         optional_nonempty_text(msg.get("market_id"), "invalid_market_id")?;
@@ -148,6 +151,7 @@ impl RelativeDelta {
         optional_nonnegative_u64(msg.get("subaccount"), "invalid_subaccount")?;
         optional_nonempty_text(msg.get("ts"), "invalid_source_time")?;
         optional_positive_u64(msg.get("ts_ms"), "invalid_source_time")?;
+        optional_nonnegative_u64(msg.get("clock"), "invalid_clock")?;
         let orientation = match msg
             .checked_required("side")?
             .checked_text()

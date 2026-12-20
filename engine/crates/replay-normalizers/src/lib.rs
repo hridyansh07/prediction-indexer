@@ -425,11 +425,11 @@ mod composite_tests {
         );
         assert_eq!(
             default.descriptor().bundle_sha256.as_hex(),
-            "6fa12a0c7470dfa66781f0c6c07e12f5be07d888fb998566977dc124e287bae0"
+            "6cc755369cbc9a92652ce15420c7791943ce973babb9be70f0faeae3b7a65311"
         );
         assert_eq!(
             default.descriptor().config_sha256.as_hex(),
-            "20b1b079f90561e41e26f052e9e543f121838f1c6b36a0ea4ac17527d2bf7a5a"
+            "b192481ebcd91b77250f79938084048ce15306e490d4f0f436ca4390408edf53"
         );
         let changed = CanonicalNormalizer::new(
             kalshi::Kalshi::default(),

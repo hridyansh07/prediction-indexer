@@ -223,7 +223,7 @@ class BudgetTests(unittest.TestCase):
     def test_normalizer_hash_parity_and_closed_scale_binding(self):
         value = normalizer()
         value["venues"][0].update(
-            bundle_id="prediction-indexer/kalshi-normalizer/v6", parser_version=6
+            bundle_id="prediction-indexer/kalshi-normalizer/v7", parser_version=7
         )
         value["venues"][0]["config"]["variables"]["price_scale"]["value"] = 4
         value["venues"][0]["config"]["variables"]["quantity_scale"]["value"] = 2
@@ -233,18 +233,18 @@ class BudgetTests(unittest.TestCase):
         value["venues"][1]["config"]["variables"]["price_scale"]["value"] = 3
         value["venues"][1]["config"]["variables"]["quantity_scale"]["value"] = 6
         value["venues"][2].update(
-            bundle_id="prediction-indexer/polymarket-normalizer/v4", parser_version=4
+            bundle_id="prediction-indexer/polymarket-normalizer/v5", parser_version=5
         )
         value["venues"][2]["config"]["variables"]["price_scale"]["value"] = 4
         value["venues"][2]["config"]["variables"]["quantity_scale"]["value"] = 6
         descriptor = s._normalizer_descriptor(value)
         self.assertEqual(
             descriptor["bundle_sha256"],
-            "6fa12a0c7470dfa66781f0c6c07e12f5be07d888fb998566977dc124e287bae0",
+            "6cc755369cbc9a92652ce15420c7791943ce973babb9be70f0faeae3b7a65311",
         )
         self.assertEqual(
             descriptor["config_sha256"],
-            "20b1b079f90561e41e26f052e9e543f121838f1c6b36a0ea4ac17527d2bf7a5a",
+            "b192481ebcd91b77250f79938084048ce15306e490d4f0f436ca4390408edf53",
         )
 
         valid = config()

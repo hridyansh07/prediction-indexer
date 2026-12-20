@@ -72,20 +72,30 @@ resets only its key.
   `sending_ts_ms`, and an
   optional positive `id` echoing a `subscribe`/`get_snapshot` command. A `msg`
   with `market_id: ""` treats it as absent, and a snapshot with no level arrays
-  is a valid empty book (both orientations empty Fulls).
+  is a valid empty book (both orientations empty Fulls). Snapshot and delta
+  `msg` objects accept an optional nonnegative integer `clock` (live from
+  2026-12-18); it is validated and not interpreted.
 - Polymarket gives each outcome its own token: `polymarket:TOKEN_ID` instruments,
   all `Outcome` orientation. Token IDs are never collapsed to a condition ID and
   the NO token is never a `Complement` of the YES token. An exact empty
   `last_trade_price` is treated as absent; nonnumeric, null or wrong-type values
-  reject. A `tick_size_change` is ignored only after its asset, market,
+  reject. A `last_trade_price` with the exact empty `transaction_hash` (Nex
+  reports a match before it settles) is accepted with no settlement reference.
+  Since the Nex matching engine (2026-12-14) the market channel sends an
+  exact empty `hash` on every `book` and every `price_changes` child; that empty
+  string is absent state evidence (`snapshot_hash`/`book_hash` null), while any
+  other value must still be a strict lowercase SHA-1 and a child `hash` remains a
+  required field. REST snapshots still carry a digest and still require one. The
+  additive Nex `epoch`, `seq` and `version` fields are projected out at the
+  adapter boundary and remain in the raw canonical evidence. A `tick_size_change` is ignored only after its asset, market,
   timestamp, old tick and new tick all validate; ignored members of a batched
   delivery do not suppress ordered events or validation of later members, and the
   whole delivery is ignored only when every member is a valid ignore.
 - Limitless full books replace, never merge, and retain original ordering and
   provenance.
 
-Normalizer bundles: `prediction-indexer/kalshi-normalizer/v6`,
-`polymarket-normalizer/v4`, `limitless-normalizer/v3` (parser versions in each
+Normalizer bundles: `prediction-indexer/kalshi-normalizer/v7`,
+`polymarket-normalizer/v5`, `limitless-normalizer/v3` (parser versions in each
 module's `mod.rs`).
 
 ## Closed event contract

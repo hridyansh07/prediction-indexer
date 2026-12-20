@@ -13,5 +13,5 @@ mod wire;
 pub use adapter::Kalshi;
 pub use config::Config;
 
-pub const PARSER_VERSION: u32 = 6;
-pub const NORMALIZER_BUNDLE_ID: &str = "prediction-indexer/kalshi-normalizer/v6";
+pub const PARSER_VERSION: u32 = 7;
+pub const NORMALIZER_BUNDLE_ID: &str = "prediction-indexer/kalshi-normalizer/v7";

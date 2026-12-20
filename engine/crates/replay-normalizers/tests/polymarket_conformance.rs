@@ -200,7 +200,7 @@ fn frozen_branch_behavior_corpus() {
                     }
                     other => transcript.extend(
                         format!("{other:?}")
-                            .replace("parser_version: 4", "parser_version: 3")
+                            .replace("parser_version: 5", "parser_version: 3")
                             .bytes(),
                     ),
                 }
@@ -208,9 +208,12 @@ fn frozen_branch_behavior_corpus() {
             }
         }
     }
+    // Parser v5 (Nex): the exact empty `transaction_hash` case now yields a
+    // trade. Diffing the v4 and v5 transcripts changed exactly 8 of 5,951
+    // lines, all that case in both policies and its later-field pairings.
     assert_eq!(
         Sha256::digest(&transcript).as_hex(),
-        "586be1e8b1a5216abd12a3116f673edf9aa2e549005d08203b396e3adcf7ce82"
+        "8eeaeca8364e6e7b32a3b30fb408da9668dbe58d2dff4db74d07a306fd17766f"
     );
     // This companion golden pins the same transcript after mechanically
     // replacing Debug-form parser version 3 with 2. It is not independent
@@ -220,7 +223,7 @@ fn frozen_branch_behavior_corpus() {
         .replace("parser_version: 3", "parser_version: 2");
     assert_eq!(
         Sha256::digest(previous_parser.as_bytes()).as_hex(),
-        "b2660ee2b5c299ce83c7b283536717ca6c802343e7f795455a6e57948c59f321"
+        "ffc56c54eaf38421a1d1d9f246c09321ad3bc32800bb371d6934ccfe399d9db4"
     );
 }
 
@@ -317,7 +320,7 @@ fn reject(value: Normalization) -> canonical_normalizer::ParseReject {
 #[test]
 fn descriptor_binds_every_behavior_variable_and_bundle_version() {
     let default = Normalizer::new(Polymarket::default()).unwrap();
-    assert_eq!(PARSER_VERSION, 4);
+    assert_eq!(PARSER_VERSION, 5);
     let canonical = serde_json::to_vec(&json!({
         "schema_version":1,
         "variables":{
@@ -515,6 +518,86 @@ fn state_hash_is_strict_sha1_not_sha256_or_ambiguous_text() {
             "invalid_state_sha1"
         );
     }
+}
+
+#[test]
+fn nex_empty_websocket_state_hash_is_absent_evidence_not_a_reject() {
+    // Since the Nex cutover (2026-12-14) the market channel sends `hash: ""`
+    // on every book and every price_changes child, alongside additive
+    // `epoch`/`seq` (and `version` on some books).
+    let mut delta: Value = serde_json::from_str(PRICE_CHANGE).unwrap();
+    for (index, child) in delta["price_changes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        child["hash"] = json!("");
+        child["epoch"] = json!("nex-epoch");
+        child["seq"] = json!(index + 7);
+    }
+    let normalized = events(normalize(&ws(&delta.to_string())));
+    assert_eq!(normalized.len(), 2);
+    for event in &normalized {
+        let SegmentEvent::Book(BookEvent::Delta(delta)) = event else {
+            panic!("expected delta")
+        };
+        assert_eq!(delta.book_hash(), None);
+    }
+
+    let mut book: Value = serde_json::from_str(BOOK).unwrap();
+    book["hash"] = json!("");
+    book["epoch"] = json!("nex-epoch");
+    book["seq"] = json!(3);
+    book["version"] = json!(1);
+    let normalized = events(normalize(&ws(&book.to_string())));
+    let SegmentEvent::Book(BookEvent::Full(full)) = &normalized[0] else {
+        panic!("expected full book")
+    };
+    assert_eq!(full.snapshot_hash(), None);
+    assert!(!full.bids().is_empty() || !full.asks().is_empty());
+}
+
+#[test]
+fn nex_trade_reported_before_settlement_has_no_transaction_hash() {
+    let mut trade: Value = serde_json::from_str(TRADE).unwrap();
+    trade["transaction_hash"] = json!("");
+    let normalized = events(normalize(&ws(&trade.to_string())));
+    assert!(matches!(&normalized[..], [SegmentEvent::Trade(_)]));
+    for invalid in [json!(" "), json!("0x"), Value::Null, json!(0)] {
+        trade["transaction_hash"] = invalid;
+        assert_eq!(
+            reject(normalize(&ws(&trade.to_string()))).error_code,
+            "invalid_transaction_hash"
+        );
+    }
+}
+
+#[test]
+fn only_the_exact_empty_hash_is_absent_and_rest_audit_hash_stays_required() {
+    let mut delta: Value = serde_json::from_str(PRICE_CHANGE).unwrap();
+    for value in [json!(" "), json!("0"), Value::Null, json!(0)] {
+        delta["price_changes"][0]["hash"] = value;
+        assert_eq!(
+            reject(normalize(&ws(&delta.to_string()))).error_code,
+            "invalid_state_sha1"
+        );
+    }
+    delta["price_changes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("hash");
+    assert_eq!(
+        reject(normalize(&ws(&delta.to_string()))).error_code,
+        "missing_required_field"
+    );
+
+    let mut snapshot: Value = serde_json::from_str(REST_BOOK).unwrap();
+    snapshot["hash"] = json!("");
+    assert_eq!(
+        reject(normalize(&rest(&snapshot.to_string()))).error_code,
+        "invalid_state_sha1"
+    );
 }
 
 #[test]

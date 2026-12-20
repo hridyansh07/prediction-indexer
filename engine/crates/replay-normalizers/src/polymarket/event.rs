@@ -58,9 +58,10 @@ impl Snapshot {
         }
         let hash = object
             .get("hash")
-            .map(state_hash)
+            .map(websocket_state_hash)
             .transpose()
-            .map_err(|code| Reject::for_instrument(code, instrument.clone()))?;
+            .map_err(|code| Reject::for_instrument(code, instrument.clone()))?
+            .flatten();
         let bids = levels(object.required("bids")?, config, &instrument)?;
         let asks = levels(object.required("asks")?, config, &instrument)?;
         let observed_ns = timestamp_ms
@@ -222,7 +223,7 @@ impl PriceChange {
                 "SELL" => Side::Ask,
                 _ => return Err(Reject::for_instrument("invalid_side", instrument)),
             };
-            let hash = state_hash(change.required("hash")?)
+            let hash = websocket_state_hash(change.required("hash")?)
                 .map_err(|code| Reject::for_instrument(code, instrument.clone()))?;
             optional_price(change.get("best_bid"), config, &instrument)?;
             optional_price(change.get("best_ask"), config, &instrument)?;
@@ -241,7 +242,7 @@ impl PriceChange {
                     side,
                     price,
                     level_change,
-                    Some(hash),
+                    hash,
                 )
                 .map_err(|_| Reject::for_instrument("invalid_delta", instrument))?
                 .with_venue_time(venue_time),
@@ -401,6 +402,17 @@ pub(crate) fn instrument(value: &Value) -> Result<InstrumentId, Reject> {
     InstrumentId::new(format!("polymarket:{asset}")).map_err(|_| Reject::new("invalid_asset_id"))
 }
 
+/// Market-channel book and price-change hash. Since the Nex matching engine
+/// (2026-12-14) Polymarket sends the exact empty string: no state digest is
+/// published. That is absent evidence, not a malformed digest; any other text
+/// must still be a strict lowercase SHA-1. REST snapshots keep `state_hash`.
+fn websocket_state_hash(value: &Value) -> Result<Option<BookStateHash>, &'static str> {
+    if value.as_str() == Some("") {
+        return Ok(None);
+    }
+    state_hash(value).map(Some)
+}
+
 fn state_hash(value: &Value) -> Result<BookStateHash, &'static str> {
     let text = value.as_str().ok_or("invalid_state_sha1")?;
     Sha1::from_hex(text)
@@ -440,7 +452,7 @@ fn millisecond_time(ms: u64, kind: EventKind) -> Option<VenueTime> {
                 .expect("validated millisecond annotation"),
         ),
         None => {
-            eprintln!("polymarket-normalizer/v4: diagnostic=event_time_overflow");
+            eprintln!("polymarket-normalizer/v5: diagnostic=event_time_overflow");
             None
         }
     }
@@ -513,6 +525,11 @@ fn optional_hash256(value: Option<&Value>, code: &'static str) -> Result<(), Rej
         return Ok(());
     };
     let text = value.as_str().ok_or_else(|| Reject::new(code))?;
+    // Nex reports a match before it settles on chain, with the exact empty
+    // string; that is an absent settlement reference, not a malformed one.
+    if text.is_empty() {
+        return Ok(());
+    }
     let digest = text.strip_prefix("0x").unwrap_or(text);
     if digest.len() != 64
         || !digest
