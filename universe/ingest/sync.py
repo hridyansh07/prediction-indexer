@@ -45,7 +45,9 @@ from universe.derive.projection import (
 from universe.store import EvidenceConflict, UniverseStore
 
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-MAX_SELECTION_REPORT_BYTES = 128 * 1024 * 1024
+# Points-game league reports carry O(n^2) pairwise relationships per bundle
+# (200-330 MB decoded for a US slate) until the report is compacted.
+MAX_SELECTION_REPORT_BYTES = 512 * 1024 * 1024
 MAX_CATALOG_BYTES_PER_RUN = 128 * 1024 * 1024
 CATALOG_HEADROOM_WARNING_BYTES = 96 * 1024 * 1024
 MAX_CATALOG_ROW_BYTES = 4 * 1024 * 1024

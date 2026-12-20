@@ -21,6 +21,9 @@ DIAGNOSTICS = {
 }
 UNAVAILABLE = {"provider": None, "unavailable": "universe_outcomes_unavailable"}
 
+# Matches universe.claims.outcomes; a full points-game ladder is about 1,200.
+MAX_SPACE_OUTCOMES = 4096
+
 
 def _sha(value):
     require(type(value) is str and re.fullmatch("[0-9a-f]{64}", value) is not None)
@@ -72,7 +75,7 @@ def validate_document(doc, bundle_id):
             else row["best_of"] is None
         )
         _ordered(row["outcome_keys"])
-        require(0 < len(row["outcome_keys"]) <= 1024)
+        require(0 < len(row["outcome_keys"]) <= MAX_SPACE_OUTCOMES)
         space = OutcomeSpace(
             "",
             row["scope"],

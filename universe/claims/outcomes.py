@@ -9,6 +9,8 @@ from analysis.claims import (
 from targeter.v2.relationships import _meaningful_labels, _spaces, market_scope_masks
 from universe.claims.claim_projection import rebuild_bundle
 
+MAX_SPACE_OUTCOMES = 4096
+
 
 def _tokens(market, claims):
     subscriptions = market.subscription_ids
@@ -56,7 +58,8 @@ def bundle_document(event, venue_events, venue_markets, *, recorded_claim_matche
 
     bundle = rebuild_bundle(event, venue_events, venue_markets)
     spaces, diagnostics = _spaces(bundle) if bundle is not None else ((), ())
-    if len(spaces) > 8 or any(len(space.keys) > 1024 for space in spaces):
+    # A full points-game spread and total ladder compiles about 1,200 outcomes.
+    if len(spaces) > 8 or any(len(space.keys) > MAX_SPACE_OUTCOMES for space in spaces):
         raise DetailTooLarge("bundle outcomes exceeds the space limit")
     shape_spaces = {space_shape_id(s): s for s in spaces}
     compiled = {

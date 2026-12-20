@@ -1,6 +1,6 @@
 # Targeter bundle index
 
-Status: **proposed**. Replaces the Universe server as replay's source of bundle
+Status: **phase 1 implemented** (`replay/targeter_index.py`; corpus wiring pending). Replaces the Universe server as replay's source of bundle
 context. Extends [STRATEGY_PREPARATION_V1.md](../STRATEGY_PREPARATION_V1.md) and the
 [corpus runner](../../replay/corpus/README.md). Reuses
 [universe](../../universe/README.md) derivation code as a library.
@@ -29,19 +29,21 @@ runs oldest first, decodes one report at a time, and keeps per-bundle state:
 
 | Output | Derived with (unchanged) |
 |---|---|
-| Selection rows for each run | `universe.derive.projection.project_selected_bundles(report)` |
-| Retirements | `universe.derive.projection.project_bundle_retirements(report)` |
-| Selection `context` | `universe.ingest.sync._complete_context(origin_row)` |
-| Venue events and markets | `universe.derive.market_projection.project_market_universe(report, catalog_events=…, catalog_markets=…)` over the run's manifest-owned catalogue NDJSON |
+| Verified run reads, selection rows, retirements, market projection, execution terms | `UniverseSync._verified_run(key)`, which reads no database |
+| Occurrence and retirement contexts | `universe.store.records._occurrence` / `_retirement` over `_complete_context`. Retained and retired rows resolve their origin context from the index's own state, with the checks of `_resolve_origin_context`. |
 | Claims, cross-checked against the report | `universe.claims.claim_projection.project_claims(projection)`. A conflict fails the run (§4). |
-| Outcomes | `universe.claims.outcomes.bundle_document(event, venue_events, venue_markets, recorded_claim_matches=…, execution_terms=…)` |
-| Event ID | `universe.derive.event_identity.canonical_event_id(…)`. The ordinal is allocated in run order, starting at 0, as `resolve_market_projection` does. |
-| Execution terms | `universe.derive.execution_terms.target_record_terms`, folded into per-market change points with the rule the Universe read path applies. That fold moves into one pure function shared by both. |
+| Event ID | `universe.derive.event_identity.resolve_market_projection`, against an in-memory table of the aliases and identity ordinals seen so far |
+| Outcomes | `universe.claims.outcomes.bundle_document(event, venue_events, venue_markets, …)` |
 
-The outcomes use the projection rows of the bundle's **latest complete
-occurrence**. That is the same rows Universe's read path would have stored.
-`recorded_claim_matches` compares against the claims the index recorded for the
-same `(venue, market, claim_key)` in earlier runs, as the `market_claims` table did.
+- **Stored-row merges:** outcomes use Universe's own rules. The umbrella event
+  keeps its first-seen activation and participants. Venue events and markets
+  carry the newest run's values, across every run that saw the event.
+- **Claim matching:** `recorded_claim_matches` compares against every claim
+  recorded for the same `(venue, market, claim_key)`.
+- **Execution terms:** these follow the read path's change-point fold over the
+  bundle's selected markets.
+- **League fields:** venue-event rows keep their league fields in memory, so
+  points-game outcomes compile the targeter's space.
 
 ## 2. Layout: one file per event
 
@@ -64,9 +66,10 @@ OUT/
   - A selection detail is the `/v1/runs/{run}/selections/{bundle}` body.
   - `outcomes` is the `/v1/bundles/{id}/outcomes` body.
 - **Input hash:** `input_sha256` hashes what the event was derived from:
-  - the derivation version;
-  - in run order, each contributing run's `run_id`, report SHA-256, and the
-    SHA-256 of each catalogue and target-record object it read.
+  - the derivation version and the event ID;
+  - every run that saw the event or retired one of its bundles, as `run_id` and
+    manifest SHA-256. The manifest binds the SHA-256 of every object the run
+    committed.
   It does not hash the result.
 - **Incremental builds:**
   - **Unchanged events:** an event whose input hash matches an existing file is

@@ -283,8 +283,18 @@ def _project_candidate(
         # Points-game league events carry three more fields (absent for every
         # other sport, so those rows keep their shape). The claim rebuild needs
         # all three to compile the same outcome space the targeter did.
+        # Their team-name variants follow the venue event's own team order, so
+        # those rows also keep the event's own participants.
         if source.get("league_family") is not None:
             row.update(league_fields(source, f"event {ref}"))
+            own = source.get("participants")
+            if (
+                not isinstance(own, list)
+                or len(own) != 2
+                or not all(isinstance(name, str) and name for name in own)
+            ):
+                raise MarketProjectionError(f"event {ref} has invalid league participants")
+            row["participants"] = list(own)
         _required_text_fields(
             row,
             ("venue", "venue_event_id", "title", "status", "source_ref"),

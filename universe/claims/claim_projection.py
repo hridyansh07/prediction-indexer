@@ -288,6 +288,45 @@ def _split(market_key: str) -> tuple[str, str, str]:
     return venue, native, claim if marker else ""
 
 
+def _league_names_as_matched(events: tuple[CanonicalEvent, ...]) -> tuple[CanonicalEvent, ...] | None:
+    """Rename non-reference league events' teams as `_resolve_league_events` did.
+
+    The catalogue keeps each adapter's own team names. Matching renamed every
+    non-reference league event's participants, position for position, to the
+    reference fixture's names before relationships were derived, so a rebuild
+    must too. Uses the matcher's own pairing rule; when it cannot choose, the
+    bundle is not rebuilt rather than guessed.
+    """
+    from dataclasses import replace
+
+    from targeter.v2.matching import LEAGUE_REFERENCE_VENUE
+    from targeter.v2.parsing import leagues as league_names
+
+    if not any(e.league_family and e.venue != LEAGUE_REFERENCE_VENUE for e in events):
+        return events
+    reference = [e for e in events if e.league_family and e.venue == LEAGUE_REFERENCE_VENUE]
+    fixtures = {e.participants for e in reference}
+    if len(fixtures) != 1:
+        return None
+    (participants,) = fixtures
+    variants = tuple(
+        tuple(dict.fromkeys(name for e in reference for name in e.participant_variants[index]))
+        for index in range(2)
+    )
+    renamed = []
+    for event in events:
+        if not event.league_family or event.venue == LEAGUE_REFERENCE_VENUE:
+            renamed.append(event)
+            continue
+        pairings = league_names.team_pairings(event.participant_variants, variants)
+        chosen = league_names.dominant(pairings)
+        if chosen is None:
+            return None
+        order = pairings[chosen][0]
+        renamed.append(replace(event, participants=(participants[order[0]], participants[order[1]])))
+    return tuple(renamed)
+
+
 def _rebuilt_league(row: Mapping[str, Any]) -> dict[str, Any]:
     fields = league_fields(row, f"venue event {row.get('venue')}:{row.get('venue_event_id')}")
     if fields:
@@ -319,10 +358,12 @@ def rebuild_bundle(
                 sport=event["sport"],
                 league=row.get("league"),
                 title=row["title"],
-                # venue_events carries no participants of its own; the umbrella
-                # event's are what `_side_label` resolves a side against, and it
-                # maps straight back to the bundle's own list.
-                participants=participants,
+                # Other sports' venue_events carry no participants of their own;
+                # the umbrella event's are what `_side_label` resolves a side
+                # against, and it maps straight back to the bundle's own list.
+                # A league event keeps its own team order, which its name
+                # variants follow.
+                participants=tuple(row["participants"]) if row.get("league_family") else participants,
                 activation_at=activation_at,
                 status=row["status"],
                 source_ref=row["source_ref"],
@@ -346,6 +387,9 @@ def rebuild_bundle(
             )
             for row in venue_events
         )
+        events = _league_names_as_matched(events)
+        if events is None:
+            return None
         markets = tuple(
             CanonicalMarket(
                 venue=row["venue"],

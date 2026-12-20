@@ -289,16 +289,9 @@ class HistoryClient:
             try:
                 obj(page, "selections sort next_cursor")
                 require(page["sort"] == "selected" and type(page["selections"]) is list)
-                for selection in page["selections"]:
-                    entry, selected_retirement = self._selection(selection, request.bundle_id)
-                    if entry.run_id in seen_runs:
-                        raise StageFailure("bundle_history_invalid", "bundle history repeats a run")
-                    seen_runs.add(entry.run_id)
-                    history.append(entry)
-                    if selected_retirement is not None:
-                        if retirement is not None and retirement != selected_retirement:
-                            raise StageFailure("bundle_history_invalid", "bundle retirement is incoherent")
-                        retirement = selected_retirement
+                retirement = self._collect(
+                    page["selections"], request.bundle_id, history, seen_runs, retirement
+                )
                 next_cursor = page["next_cursor"]
                 require(next_cursor is None or (type(next_cursor) is str and bool(next_cursor)))
             except StageFailure:
@@ -313,6 +306,25 @@ class HistoryClient:
             cursor = next_cursor
         else:
             raise StageFailure("bundle_history_invalid", "bundle history exceeds page limit")
+        return self._resolved(job_id, request, config, history, retirement)
+
+    @classmethod
+    def _collect(cls, selections, bundle_id: str, history: list, seen_runs: set, retirement):
+        """Validate one page of selected-order entries into `history`; return the retirement."""
+        for selection in selections:
+            entry, selected_retirement = cls._selection(selection, bundle_id)
+            if entry.run_id in seen_runs:
+                raise StageFailure("bundle_history_invalid", "bundle history repeats a run")
+            seen_runs.add(entry.run_id)
+            history.append(entry)
+            if selected_retirement is not None:
+                if retirement is not None and retirement != selected_retirement:
+                    raise StageFailure("bundle_history_invalid", "bundle retirement is incoherent")
+                retirement = selected_retirement
+        return retirement
+
+    @staticmethod
+    def _resolved(job_id: str, request: Request, config: RunnerConfig, history, retirement) -> ResolvedJob:
         if retirement is None:
             raise StageFailure("bundle_not_retired", "bundle is not retired")
         try:
@@ -541,7 +553,8 @@ def _pins_for_interval(receipt: BundleReceipt, pins, interval):
     return tuple(selected)
 
 
-def prepare_stage(root: Path, request: Request, resolved: ResolvedJob, receipt: BundleReceipt, pins, config: RunnerConfig):
+def prepare_stage(root: Path, request: Request, resolved: ResolvedJob, receipt: BundleReceipt, pins, config: RunnerConfig,
+                  *, universe=None):
     context = root / "context"
     selected = _pins_for_interval(receipt, pins, resolved.job_interval)
     descriptor = receipt.producer.normalizer
@@ -584,7 +597,7 @@ def prepare_stage(root: Path, request: Request, resolved: ResolvedJob, receipt: 
         return prepare(
             preparation,
             context,
-            universe=UniverseHTTP(config.universe_base_url, timeout=10),
+            universe=universe if universe is not None else UniverseHTTP(config.universe_base_url, timeout=10),
             fallback=None,
         )
     except SourceUnavailable as error:
