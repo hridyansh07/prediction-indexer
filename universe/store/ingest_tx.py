@@ -415,6 +415,21 @@ class IngestTransactions:
         projection_row_count: int,
         occurrences: Iterable[Mapping[str, Any]],
     ) -> None:
+        # Bundle outcomes are rebuilt from stored venue_events rows, and schema
+        # v8 has no columns for a points-game league's family, team-name
+        # variants or tie rule. Storing such an event would serve outcome
+        # documents compiled over the wrong space, so refuse the run instead.
+        leagues = sorted(
+            f"{event['venue']}:{event['venue_event_id']}"
+            for event in projection["venue_events"]
+            if event.get("league_family") is not None
+        )
+        if leagues:
+            raise EvidenceConflict(
+                f"run {run_id} has {len(leagues)} points-game league venue events "
+                f"(for example {leagues[0]}); Event Universe schema v8 cannot store "
+                "their league fields, so their outcomes would be rebuilt wrongly"
+            )
         for event in projection["events"]:
             existing = connection.execute(
                 "SELECT * FROM umbrella_events WHERE event_id = ?",

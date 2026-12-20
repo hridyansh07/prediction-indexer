@@ -280,6 +280,11 @@ def _project_candidate(
                 )
             },
         }
+        # Points-game league events carry three more fields (absent for every
+        # other sport, so those rows keep their shape). The claim rebuild needs
+        # all three to compile the same outcome space the targeter did.
+        if source.get("league_family") is not None:
+            row.update(league_fields(source, f"event {ref}"))
         _required_text_fields(
             row,
             ("venue", "venue_event_id", "title", "status", "source_ref"),
@@ -804,6 +809,43 @@ def _digest(value: Any) -> str:
         ensure_ascii=False,
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def league_fields(row: Mapping[str, Any], label: str) -> dict[str, Any]:
+    """The league fields of a catalogue, projection or stored venue-event row.
+
+    Stored rows hold them as `participant_variants_json` text and a 0/1
+    `ties_possible`; catalogue and projection rows as a list and a bool. Every
+    other sport has all three absent.
+    """
+    family = row.get("league_family")
+    variants = row.get("participant_variants")
+    if variants is None and row.get("participant_variants_json") is not None:
+        variants = json.loads(row["participant_variants_json"])
+    ties = row.get("ties_possible")
+    if family is None:
+        if variants not in (None, []) or ties is not None:
+            raise MarketProjectionError(f"{label} has league fields without a league family")
+        return {}
+    if type(ties) is int and ties in (0, 1):
+        ties = bool(ties)
+    if (
+        not isinstance(family, str)
+        or not family
+        or type(ties) is not bool
+        or not isinstance(variants, list)
+        or len(variants) != 2
+        or not all(
+            isinstance(side, list) and side and all(isinstance(name, str) and name for name in side)
+            for side in variants
+        )
+    ):
+        raise MarketProjectionError(f"{label} has invalid league fields")
+    return {
+        "league_family": family,
+        "participant_variants": [list(side) for side in variants],
+        "ties_possible": ties,
+    }
 
 
 def _finite(value: Any, label: str) -> Any:

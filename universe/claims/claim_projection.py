@@ -55,7 +55,7 @@ from targeter.v2.models import (
     parse_timestamp,
 )
 from targeter.v2.relationships import derive_bundle_claims, derive_bundle_relationships
-from universe.derive.market_projection import MarketProjectionError
+from universe.derive.market_projection import MarketProjectionError, league_fields
 
 
 _RECONSTRUCTED_CLASSIFICATION = (
@@ -288,6 +288,15 @@ def _split(market_key: str) -> tuple[str, str, str]:
     return venue, native, claim if marker else ""
 
 
+def _rebuilt_league(row: Mapping[str, Any]) -> dict[str, Any]:
+    fields = league_fields(row, f"venue event {row.get('venue')}:{row.get('venue_event_id')}")
+    if fields:
+        fields["participant_variants"] = tuple(
+            tuple(side) for side in fields["participant_variants"]
+        )
+    return fields
+
+
 def rebuild_bundle(
     event: Mapping[str, Any],
     venue_events: Sequence[Mapping[str, Any]],
@@ -321,6 +330,7 @@ def rebuild_bundle(
                 fragment_type=row.get("fragment_type"),
                 game=event.get("game"),
                 topology=event.get("topology"),
+                **_rebuilt_league(row),
                 # `CanonicalEvent` requires classification and activation
                 # evidence for structured esports events. That is the targeter's
                 # provenance for *how* it classified, which the projection does
