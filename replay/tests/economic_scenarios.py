@@ -141,11 +141,8 @@ def run(name, root, *, policy=None, files=FILES, legacy_snapshot=False):
         detail = limitless_detail
     if policy is not None:
         kwargs["policy"] = policy
-    # Frozen pre-SDK goldens bind context v1. Exercise the legacy loader with
-    # those bytes; current preparation tests separately exercise context v2.
-    from replay.preparation import build_snapshot
-    legacy = patch("replay.preparation.build_snapshot",
-                   side_effect=lambda config, evidence, outcomes=None: build_snapshot(config, evidence))
+    # Frozen pre-SDK goldens bind context v1.
+    legacy = patch("replay.preparation.SNAPSHOT_VERSION", 1)
     with legacy if legacy_snapshot else nullcontext():
         if detail is None:
             h = Harness(root, **kwargs)

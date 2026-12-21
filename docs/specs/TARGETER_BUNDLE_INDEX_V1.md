@@ -100,6 +100,7 @@ OUT/
 - **Validation:** replay's validators (`validate_detail`, `validate_document`,
   `HistoryClient._selection`, `resolve_occurrences`) run on the rebuilt bodies
   unchanged.
+- Prepared v3 contexts omit `relationships` after validation. Event files retain the full list.
 - **CLI and corpus:**
   - `replay.prepare_context` gains `--index OUT`, which is mutually exclusive
     with `UNIVERSE_BASE_URL`.

@@ -30,7 +30,7 @@ class OutcomeScope:
 
     def __init__(self, snapshot, scope_index):
         scope = snapshot["scopes"][scope_index]
-        recorded = snapshot.get("outcomes") if snapshot["version"] == 2 else None
+        recorded = snapshot.get("outcomes") if snapshot["version"] in (2, 3) else None
         self.available = bool(recorded and recorded["provider"] == "universe")
         self.unavailable = None if self.available else "outcomes_unavailable"
         spaces, legs, statuses = {}, {}, {}

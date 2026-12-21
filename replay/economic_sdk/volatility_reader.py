@@ -23,7 +23,7 @@ def _pair_evidence(snapshot, books, enabled):
     if not enabled:
         return result, unavailable
     outcome = snapshot.get("outcomes", {})
-    available = snapshot["version"] == 2 and outcome.get("provider") == "universe"
+    available = snapshot["version"] in (2, 3) and outcome.get("provider") == "universe"
     document = outcome["document"] if available else {"spaces": [], "claims": []}
     spaces = {s["space_shape_id"]: s for s in document["spaces"]}
     claims = {c["claim_id"]: c for c in document["claims"]}

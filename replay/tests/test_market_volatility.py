@@ -501,6 +501,7 @@ class ReaderAndBoundsTests(Case):
             payloads.append((h.profile_output / VOLATILITY_FILE).read_bytes())
         self.assertEqual(*payloads)
 
+    @patch("replay.preparation.SNAPSHOT_VERSION", 2)
     def test_volatility_enabled_profile_matches_base_revision_output_hashes(self):
         # Every file, including both frame identities and the run-bound receipt,
         # recorded before the S4/S6a changes on b970e703 with the same codec.
@@ -512,6 +513,7 @@ class ReaderAndBoundsTests(Case):
                           for p in h.profile_output.iterdir() if p.is_file()}
                 self.assertEqual(hashes, golden[name])
 
+    @patch("replay.preparation.SNAPSHOT_VERSION", 2)
     def test_volatility_disabled_matches_every_base_revision_output_byte(self):
         # Recorded from a clean git archive of 365d2f68 with the same codec.
         for profile, expected in ((PROFILE_POLICY, "1aa5dadabbe5047093cdc0db120babff9c28fdca2c407dba2adc845fa6ad2029"),

@@ -71,7 +71,7 @@ class Harness(BaseHarness):
             return c
         def prepared(c, directory, **kw):
             if doc == "legacy":
-                with patch("replay.preparation.build_snapshot", side_effect=lambda c, e, o=None: build_snapshot(c,e)):
+                with patch("replay.preparation.SNAPSHOT_VERSION", 1):
                     return _PREPARE(c, directory, **kw)
             if doc is not True:
                 return _PREPARE(c, directory, **kw, outcomes=lambda _: doc)

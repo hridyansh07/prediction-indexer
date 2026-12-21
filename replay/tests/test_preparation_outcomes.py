@@ -20,7 +20,7 @@ from replay.preparation import (
     prepare,
 )
 from replay.streams.protocol import ProtocolError
-from replay.tests.test_preparation import config, detail
+from replay.tests.test_preparation import config, detail, relationships
 
 
 def document():
@@ -115,7 +115,7 @@ class PreparationOutcomeTests(unittest.TestCase):
             (b["instrument"], b["orientation"]): b
             for b in snapshot["scopes"][0]["outcome_books"]
         }
-        self.assertEqual(snapshot["version"], 2)
+        self.assertEqual(snapshot["version"], 3)
         self.assertTrue(books["kalshi:series", "complement"]["negated"])
         self.assertFalse(books["kalshi:series", "outcome"]["negated"])
         self.assertEqual(len(books), 5)
@@ -237,27 +237,31 @@ class PreparationOutcomeTests(unittest.TestCase):
             with self.assertRaises(ProtocolError):
                 validate_document(doc, "bundle-1")
 
-    def test_version_one_loads_without_new_fields(self):
-        c, d = config(), detail()
-        s = build_snapshot(c, [{"provider": "universe", "detail": d}])
-        self.assertEqual(s["version"], 1)
-        root = self.root / "v1"
-        root.mkdir()
-        payload = encoded(s)
-        (root / "context.json").write_bytes(payload)
-        (root / "receipt.json").write_bytes(
-            encoded(
-                {
-                    "version": 1,
-                    "snapshot_sha256": hashlib.sha256(payload).hexdigest(),
-                    "snapshot_byte_length": len(payload),
-                    "config_sha256": digest(c),
-                }
-            )
-        )
-        loaded = load_snapshot(root)
-        self.assertNotIn("outcomes", loaded)
-        self.assertNotIn("outcome_books", loaded["scopes"][0])
+    def test_legacy_snapshots_load_with_original_context_and_pins(self):
+        d = detail()
+        d["context"]["relationships"] = relationships()
+        # Canonical snapshots from 6e26fe8, including a nonempty relationship.
+        for version, pin in (
+            (1, "85ddc44178cbbd8b42e94d54c3937b589003d63e80ef649e05b7b853173acf01"),
+            (2, "0d67506f50f0ba261f0bdac8ae2c01ea0afc779d249b4f4bebc54140f6689288"),
+        ):
+            root = self.root / str(version)
+            root.mkdir()
+            outcomes = None if version == 1 else {"provider": "universe", "document": document()}
+            with patch("replay.preparation.SNAPSHOT_VERSION", version):
+                s = build_snapshot(config(d), [{"provider": "universe", "detail": d}], outcomes)
+            payload = encoded(s)
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), pin)
+            (root / "context.json").write_bytes(payload)
+            (root / "receipt.json").write_bytes(encoded({
+                "version": 1, "snapshot_sha256": pin, "snapshot_byte_length": len(payload),
+                "config_sha256": digest(config(d)),
+            }))
+            loaded = load_snapshot(root, expected_sha256=pin)
+            self.assertEqual(loaded["version"], version)
+            self.assertEqual(loaded["evidence"][0]["detail"]["context"]["relationships"], tuple(relationships()))
+            self.assertEqual("outcomes" in loaded, version == 2)
+            self.assertEqual("outcome_books" in loaded["scopes"][0], version == 2)
 
     def test_http_outcomes_uses_shared_transport(self):
         source = UniverseHTTP("https://universe.example", timeout=2)

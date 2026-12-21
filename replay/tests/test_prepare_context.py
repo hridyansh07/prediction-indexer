@@ -36,7 +36,7 @@ class PrepareEndpointTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"duplicate"):
                 universe_from_environment(env_file=path,environ={})
 
-    def test_cli_loads_dotenv_and_prepares_v2_with_one_client(self):
+    def test_cli_loads_dotenv_and_prepares_v3_with_one_client(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); env=root/"synthetic.env"; cfg=root/"prepare.json"; output=root/"context"
             env.write_text('UNIVERSE_BASE_URL="https://universe.example"\n')
@@ -48,7 +48,7 @@ class PrepareEndpointTests(unittest.TestCase):
             with patch.dict("os.environ",{},clear=True), patch("replay.preparation.UniverseHTTP._get",request):
                 self.assertEqual(main([str(cfg),str(output),"--env-file",str(env)]),0)
             snapshot=load_snapshot(output)
-            self.assertEqual(snapshot["version"],2)
+            self.assertEqual(snapshot["version"],3)
             self.assertEqual(snapshot["outcomes"]["provider"],"universe")
             self.assertEqual(len(calls),2)
             self.assertTrue(all(url.startswith("https://universe.example/v1/") for url in calls))

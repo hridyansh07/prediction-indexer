@@ -13,6 +13,8 @@ from encoder import encode_stream
 from replay.preparation import (
     SourceUnavailable,
     UniverseHTTP,
+    build_snapshot,
+    digest,
     encoded,
     load_snapshot,
     prepare,
@@ -74,6 +76,11 @@ def detail():
         "retirement": None,
         "context": context,
     }
+
+
+def relationships():
+    row = project_selected_bundles(_selection_report(R1, G1))[0]
+    return _complete_context(row)["relationships"]
 
 
 def config(d=None):
@@ -284,6 +291,8 @@ class PreparationTests(unittest.TestCase):
                 lambda d: d.update(bundle_id="wrong"),
                 lambda d: d["source"].update(report_sha256="f" * 64),
                 lambda d: d["context"].update(relationships=None),
+                lambda d: d["context"].pop("relationships"),
+                lambda d: d["context"].update(relationships=[{}]),
                 lambda d: d.update(continuity_selected=True),
                 lambda d: d.update(unrecognized=True),
             )
@@ -336,6 +345,10 @@ class PreparationTests(unittest.TestCase):
         # Same pinned identity may not return changed historical context.
         with self.assertRaisesRegex(ProtocolError, "occurrence evidence changed"):
             prepare(c, self.root / "conflict", universe=Mock(spec=(), side_effect=[d, later]))
+        other = detail()
+        other["context"]["relationships"] = relationships()
+        with self.assertRaisesRegex(ProtocolError, "occurrence evidence changed"):
+            prepare(c, self.root / "pairs", universe=Mock(spec=(), side_effect=[d, other]))
         snapshot = prepare(c, self.root / "valid", universe=lambda *_: d)
         self.assertEqual(
             [(s["start_ns"], s["end_ns"]) for s in snapshot["scopes"]],
@@ -416,6 +429,46 @@ class PreparationTests(unittest.TestCase):
             self.assertRaisesRegex(ProtocolError, "evidence byte budget"),
         ):
             prepare(config(d), self.root / "small", universe=lambda *_: d)
+
+    def test_v3_budgets_only_retained_evidence_and_preserves_source(self):
+        from replay.outcome_model import UNAVAILABLE
+
+        d = detail()
+        d["context"]["relationships"] = relationships() * 100
+        c = config(d)
+        c["occurrences"][0]["end_ns"] = "20"
+        c["occurrences"].append({**c["occurrences"][0], "start_ns": "20", "end_ns": "40"})
+        items = [{"provider": "universe", "detail": d}] * 2
+        with patch("replay.preparation.MAX_SNAPSHOT_BYTES", len(encoded(d)) + 100):
+            snapshot = prepare(c, self.root, universe=lambda *_: d)
+            built = build_snapshot(c, items, dict(UNAVAILABLE))
+        self.assertEqual(snapshot["version"], 3)
+        self.assertEqual(json.loads((self.root / "context.json").read_bytes()), built)
+        self.assertEqual(len(d["context"]["relationships"]), 100)
+        expected = copy.deepcopy(d)
+        del expected["context"]["relationships"]
+        for item, scope in zip(built["evidence"], built["scopes"], strict=True):
+            self.assertEqual(item["detail"], expected)
+            self.assertEqual(scope["context_sha256"], digest(expected["context"]))
+
+    def test_rehashed_snapshots_require_exact_context_for_version(self):
+        prepare(config(), self.root, universe=lambda *_: detail())
+        path = self.root / "context.json"
+        original = path.read_bytes()
+        receipt_path = self.root / "receipt.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        for version, extra in ((3, {"relationships": []}), (3, {"unknown": []}), (2, {}), (4, {})):
+            value = json.loads(original)
+            value["version"] = version
+            context = value["evidence"][0]["detail"]["context"]
+            context.update(extra)
+            value["scopes"][0]["context_sha256"] = digest(context)
+            payload = encoded(value)
+            path.write_bytes(payload)
+            receipt.update(snapshot_sha256=hashlib.sha256(payload).hexdigest(), snapshot_byte_length=len(payload))
+            receipt_path.write_bytes(encoded(receipt))
+            with self.subTest(version=version, extra=extra), self.assertRaises((ProtocolError, EvidenceConflict)):
+                load_snapshot(self.root)
 
     def test_closed_schema_and_uncommitted_snapshot(self):
         c = config()

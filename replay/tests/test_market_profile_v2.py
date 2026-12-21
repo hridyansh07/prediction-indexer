@@ -282,6 +282,7 @@ V1_DIGESTS = {
 
 
 class VersionOneByteIdentityTests(Case):
+    @patch("replay.preparation.SNAPSHOT_VERSION", 2)
     def test_version_one_profile_and_coverage_outputs_are_unchanged(self):
         h = Harness(self.sub("id"), mixed=True, scopes=True, with_coverage=True)
         h.window()
