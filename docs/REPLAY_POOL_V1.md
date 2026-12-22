@@ -1,7 +1,7 @@
 # Replay pool V1
 
-Status: **implemented** (`replay/pool/`), tested on one machine. It has not yet run across
-two physical machines; see [§9](#9-not-verified-yet).
+Status: **implemented** (`replay/pool/`) and tested across two physical machines: macOS on
+ARM and WSL 2 on x86-64. See [§9](#9-verification) for what was checked and what was not.
 
 The replay pool shares replay work between machines you own. One machine, the
 **coordinator**, keeps the job list and the files. Every other machine runs a **worker**
@@ -28,7 +28,7 @@ first, which only a builder with the same build key can take.
 
 ## 2. Setup
 
-Every machine needs Python 3.11.4 or newer (tested with 3.13) and a checkout:
+Every machine needs Python 3.11.4 or newer (tested with 3.13 and 3.14) and a checkout:
 
 ```bash
 python3 -m venv .venv
@@ -67,8 +67,13 @@ cargo build --release --manifest-path engine/Cargo.toml -p replay-transport --bi
 cargo build --release --manifest-path engine/Cargo.toml -p replay-normalizers --example materialize_range
 ```
 
-A coordinator under WSL 2 needs its port reachable from the network (mirrored networking,
-or a port proxy, plus a Windows firewall rule) and must be set not to sleep.
+A machine without a C compiler can run the two builds in the `rust` image named in
+`docker/replay-runner.Dockerfile`; only the binaries are needed afterwards.
+
+**WSL 2.** Other machines cannot reach a WSL port by default. Running a VPN such as
+Tailscale inside WSL and passing its address to `--host` avoids port proxies and firewall
+rules, and encrypts the traffic. Set Windows not to sleep. `df` inside WSL reports the
+virtual disk's limit; the real limit is the free space on the Windows drive holding it.
 
 ## 3. Running a strategy
 
@@ -154,8 +159,16 @@ A committed corpus result keeps the selection records and outcomes it was prepar
 [targeter bundle index](specs/TARGETER_BUNDLE_INDEX_V1.md), so current code can prepare
 those events again. Its outcomes are the ones saved then, not re-derived.
 
-## 9. Not verified yet
+## 9. Verification
 
-- a run between two physical machines, and WSL 2 networking;
-- building packages for the whole corpus;
-- game-state packages on real data.
+Checked on two real events with seven strategies each (2026-12-22):
+
+- 100 strategy output files byte-identical to the Docker bench on the same commit, first
+  with two workers on one machine, then split between two machines;
+- event packages built on either machine from its own canonical copy are identical, and
+  both machines compute the same build key;
+- a worker and then the coordinator killed mid-run, and one worker's network cut for 150
+  seconds: every job finished, late results were accepted, duplicates matched.
+
+Not checked yet: a run over many events, game-state packages on real data, and starting
+the services at boot.
