@@ -23,12 +23,14 @@ from archive.reaper import (
     CANONICAL_MISMATCH,
     CANONICAL_MISSING,
     DURABILITY_GATE,
+    LANE_RESUME_POINT,
     LOCAL_SOURCE_CHANGED,
     REAPED,
     RETAINED,
     Reaper,
 )
 from archive.common.receipts import read_archive_receipt
+from splices.common.spool import resume_state
 from tests.archive_fixtures import (
     BASE_NS,
     WINDOW_SECONDS,
@@ -324,6 +326,17 @@ class DurabilityGateTests(ReaperCase):
 
 
 class DeletionTests(ReaperCase):
+    def archive(self) -> Path:
+        """Archives the segment, then gives the lane a newer one to resume from."""
+        receipt = super().archive()
+        write_sealed_segment(
+            self.spool,
+            start_ns=BASE_NS + WINDOW_SECONDS * NANOSECONDS,
+            segment_id="ef567890",
+            first_delivery_index=5,
+        )
+        return receipt
+
     def test_audit_mode_proves_eligibility_without_touching_anything(self) -> None:
         self.archive()
         self.canonicalize()
@@ -412,6 +425,68 @@ class DeletionTests(ReaperCase):
         self.assertEqual(decision["canonical_receipt"], str(canonical))
         self.assertGreater(decision["verified_at_ns"], 0)
         self.assertTrue(record["destructive"])
+
+
+class LaneResumePointTests(ReaperCase):
+    """A splice rebuilds its lifetime `delivery_index` from local seals alone."""
+
+    def write(self, window: int, *, records: int, first: int = 1) -> Path:
+        return write_sealed_segment(
+            self.spool,
+            start_ns=BASE_NS + window * WINDOW_SECONDS * NANOSECONDS,
+            segment_id=f"abcd{window:04d}",
+            records=records,
+            first_delivery_index=first,
+        )
+
+    def reap_everything_provable(self, *segments: Path, destructive: bool = True):
+        self.archiver.sweep()
+        for segment in segments:
+            start = json.loads(
+                segment.with_name(segment.name[: -len(".ndjson")] + ".seal.json").read_text()
+            )["window_start_ns"]
+            write_canonical_receipt(
+                self.canonical, window_start_ns=start, inputs=[canonical_input_for(segment)]
+            )
+        return self.reaper(destructive=destructive).sweep()
+
+    def test_a_quiet_lane_still_resumes_its_index_after_every_segment_was_provable(self) -> None:
+        quiet = [self.write(1, records=0), self.write(2, records=0)]
+        self.assertEqual(resume_state(self.spool, "polymarket").next_delivery_index, 5)
+        before = resume_state(self.spool, "polymarket")
+
+        result = self.reap_everything_provable(self.segment, *quiet)
+
+        after = resume_state(self.spool, "polymarket")
+        self.assertEqual(after.next_delivery_index, 5)
+        self.assertEqual(after.last_visible_ns, before.last_visible_ns)
+        self.assertEqual(result.counts["reaped"], 2, result.as_record())
+        self.assertEqual(result.retained_by_reason(), {LANE_RESUME_POINT: 1})
+        self.assertFalse(any(path.exists() for path in quiet))
+
+    def test_the_resume_point_moves_on_when_the_lane_records_again(self) -> None:
+        self.reap_everything_provable(self.segment)
+        self.assertTrue(self.segment.exists())
+        newer = self.write(1, records=3, first=5)
+
+        result = self.reap_everything_provable(newer)
+
+        self.assertFalse(self.segment.exists())
+        self.assertFalse(self.seal.exists())
+        self.assertTrue(newer.exists())
+        self.assertEqual(result.counts["reaped"], 1, result.as_record())
+        self.assertEqual(resume_state(self.spool, "polymarket").next_delivery_index, 8)
+
+    def test_audit_mode_does_not_call_the_resume_point_reapable(self) -> None:
+        result = self.reap_everything_provable(self.segment, destructive=False)
+        self.assertEqual(result.counts["reapable"], 0)
+        self.assertEqual(result.retained_by_reason(), {LANE_RESUME_POINT: 1})
+
+    def test_a_newer_segment_missing_its_data_is_not_a_resume_point(self) -> None:
+        newer = self.write(1, records=3, first=5)
+        newer.unlink()
+        self.reap_everything_provable(self.segment)
+        self.assertTrue(self.segment.exists())
 
 
 class DerivativeTests(ReaperCase):

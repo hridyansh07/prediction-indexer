@@ -142,13 +142,19 @@ re-establishes all of:
    `data_file` and segment index;
 6. the local source and seal still matching the receipt (rehashed in full).
 
+One segment per lane is retained even when all six hold, with reason
+`lane_resume_point`: the one with the highest `delivery_index`. A splice resumes that
+counter from its local seals (`splices/README.md`, Restart), so a quiet lane must keep
+its last non-empty segment, however old. It is released once the lane seals a newer
+record.
+
 The reaper discovers receipts, not segments, so a half-finished deletion (source
 gone, seal remaining) is an ordinary state it finishes after re-proving everything.
 The local `.ndjson.zst` derivative may be removed on the archive receipt alone.
 Archive receipts are never deleted. Each decision reports lane, source file, SHA-256,
 receipt paths, decision, reason and `verified_at_ns`. Retained reasons:
 `archive_receipt_invalid`, `archive_object_unverified`, `canonical_receipt_missing`,
-`canonical_segment_mismatch`, `local_source_changed`, `durability_gate`, `io_error`,
+`canonical_segment_mismatch`, `local_source_changed`, `durability_gate`, `lane_resume_point`, `io_error`,
 `audit_mode`. Only one receipt, a malformed or unverifiable receipt, a missing or
 mismatched object, a never-canonicalized segment, or a conformance backend all mean
 retain. Deletion fsyncs the directory after each unlink.

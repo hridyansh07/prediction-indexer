@@ -21,6 +21,12 @@ Lane plus digest is the minimum the sealed-capture contract requires. The file
 name and segment index are matched as well so that an accidental cross-segment
 authorization fails loudly rather than quietly deleting the wrong tape.
 
+One segment per lane is kept even when all six hold: the one with the highest
+`delivery_index`. A splice rebuilds that lifetime-dense counter from its local
+seals when it restarts, so deleting a quiet lane's last non-empty segment would
+restart the count at 1 and leave the next canonical window uncertified. It
+becomes deletable once the lane seals a newer record.
+
 **Absence of proof is retention, never permission.** A late, excluded, invalid
 or never-canonicalized segment stays on disk and stays visible in the report;
 the reaper does not guess it into a canonical window, and it never deletes an
@@ -57,6 +63,7 @@ __all__ = [
     "CANONICAL_MISMATCH",
     "CANONICAL_MISSING",
     "DURABILITY_GATE",
+    "LANE_RESUME_POINT",
     "LOCAL_SOURCE_CHANGED",
     "REAPED",
     "RETAINED",
@@ -80,6 +87,7 @@ ARCHIVE_OBJECT_UNVERIFIED = "archive_object_unverified"
 CANONICAL_MISSING = "canonical_receipt_missing"
 CANONICAL_MISMATCH = "canonical_segment_mismatch"
 LOCAL_SOURCE_CHANGED = "local_source_changed"
+LANE_RESUME_POINT = "lane_resume_point"
 IO_ERROR = "io_error"
 AUDIT_MODE = "audit_mode"
 PROVEN = "both_receipts_verified"
@@ -185,6 +193,26 @@ def discover_receipts(spool_root: Path) -> list[Path]:
     return sorted(found, key=lambda path: (path.name, str(path)))
 
 
+def lane_resume_point(lane: str, lane_directory: Path) -> Path | None:
+    """The sealed segment a restarting splice would continue `delivery_index` from.
+
+    Mirrors `splices.common.spool.resume_state`: the highest `last_delivery_index`
+    among seals whose data file is present at its sealed length. Seals of empty
+    segments carry no index, so a quiet lane's resume point can be days old.
+    """
+    best: tuple[int, Path] | None = None
+    for data_path in sorted(Path(lane_directory).glob("date=*/*.ndjson")):
+        try:
+            seal = read_sealed_segment(lane, data_path).seal
+            intact = data_path.stat().st_size == seal["byte_length"]
+        except (SealError, OSError):
+            continue
+        last = seal["last_delivery_index"]
+        if intact and last is not None and (best is None or last > best[0]):
+            best = (last, data_path)
+    return best[1] if best else None
+
+
 class Reaper:
     """Decides, and only then deletes.
 
@@ -212,13 +240,20 @@ class Reaper:
     def sweep(self, receipts: Iterable[Path] | None = None) -> ReapResult:
         index = CanonicalIndex.build(self.canonical_root)
         result = ReapResult(destructive=self.destructive, canonical_faults=list(index.faults))
+        resume_points: dict[Path, Path | None] = {}
         for path in discover_receipts(self.spool_root) if receipts is None else receipts:
-            result.decisions.append(self.consider(path, index))
+            result.decisions.append(self.consider(path, index, resume_points))
         return result
 
     # -- one segment -------------------------------------------------------
 
-    def consider(self, receipt_path: Path, index: CanonicalIndex) -> Decision:
+    def consider(
+        self,
+        receipt_path: Path,
+        index: CanonicalIndex,
+        resume_points: dict[Path, Path | None] | None = None,
+    ) -> Decision:
+        resume_points = {} if resume_points is None else resume_points
         receipt_path = Path(receipt_path)
         now = self._now_ns()
 
@@ -373,6 +408,24 @@ class Reaper:
         if unchanged is not None:
             return self._retain(
                 receipt, canonical, now, LOCAL_SOURCE_CHANGED, unchanged, derivative_deleted
+            )
+
+        # Once per lane per sweep. A sweep never deletes this segment, so its
+        # own deletions cannot make the answer stale, and a segment sealed
+        # meanwhile only means the older one is kept until the next sweep.
+        if directory.parent not in resume_points:
+            resume_points[directory.parent] = lane_resume_point(
+                receipt.lane_id, directory.parent
+            )
+        if resume_points[directory.parent] == source_path:
+            return self._retain(
+                receipt,
+                canonical,
+                now,
+                LANE_RESUME_POINT,
+                "holds the lane's highest delivery_index, which a restarting splice "
+                "continues from",
+                derivative_deleted,
             )
 
         if not self.destructive:
