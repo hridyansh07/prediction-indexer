@@ -1,7 +1,8 @@
 # Passive fills on the replay bench
 
-Status: **proposed**. Design for review, not an implementation or a claim
-about actual fills. Companion: [Hedged maker](HEDGED_MAKER_V1.md).
+Status: **proposed**. Stage 1 research rules accepted before strategy results:
+post-drop cap, short-break imputation, displayed joins and smaller output.
+Companion: [Hedged maker](HEDGED_MAKER_V1.md).
 
 Given the **same** hypothetical post-only orders, report the time and quantity
 credited to each order under three queue assumptions. Always return
@@ -15,7 +16,8 @@ The main uncertainty is **who left the queue**. In one basketball window,
 prints accounted for less than 0.2% of displayed size removed on either venue.
 Do not fill on a disappearing quote. Require a print, link its volume to a
 decrease once, then decide how much could have reached us. Record the first
-and second observation times. Only the latter can produce a fill.
+and second observation times. Only the latter can produce an evidenced fill.
+Keep the short-break stress assumption (§3) separate from trade evidence.
 
 ## 1. Boundary and inputs
 
@@ -84,8 +86,8 @@ Finish timers strictly inside the run even on a quiet tail. At equal time:
 1. Advance membership first, including boundaries crossed in silence. Carry
    healthy unchanged members **without any action**: live and in-flight orders,
    ahead, links, age, timers, marks, fees and flow persist. On exit, identity
-   change or break, close only that market's epoch (§3), censor pending work
-   and flag possible fills on exposed orders. Re-entry starts fresh. A break
+   change or break, close only that market's epoch (§3), censor pending evidence
+   and flag possible fills. Freeze broken orders per §3. Re-entry starts fresh. A break
    in the first new cut still prevents service. Never reset inventory, cash,
    uncertainty or peaks. Expire orders, then apply due cancels in ID order.
 2. Process all cuts in Risk order, each atomically checked for validity (§3).
@@ -198,11 +200,11 @@ the current increment and minimum. PM `tick_size_change` is validated but
 [ignored](../../engine/crates/replay-normalizers/src/polymarket/message.rs) by
 this normalizer. The wire does not supply a historical order-entry grid. Pin
 an explicit causal per-market rule table (§8), not a GCD learned over the run.
-Example sensitivity for this cohort: whole-cent placements, whole Kalshi
-contracts and hundredth-share PM submissions, with declared minimums. Label
-assumed rules, never claim exchange acceptance. Keep fine depth and fills.
-Use the latest rule available by decision and again by arrival. Reject off-grid
-or below-minimum orders, never snap them. With no rule, block entry. On a
+For research, an exact join to displayed native size on that side is on-grid,
+including sub-cent bids. Otherwise enforce the pinned grid. Use whole Kalshi
+maker orders and PM .01 steps, minimum 5, in the main case (§9). Label
+assumptions. Check again at arrival. Never snap or waive size or notional
+minima. Without rules block entry. On a
 rule change that invalidates a resting price, censor it rather than assume
 grandfathering. Minimums govern entry, not each fill. [PM NEX](https://docs.polymarket.com/nex/trading-reference)
 describes cancellation of remainders below .01. Independently killing such a
@@ -216,13 +218,23 @@ economic top (strict bid < ask when both exist), and PM agreement. A gap,
 or mirror break ends the matching epoch before service in that cut. A snapshot
 identical to the prior ladder with no intervening invalidity is harmless;
 if a snapshot decision subsumes deltas, treat that cut as a re-anchor, not
-an operations cut. No service in a re-anchor cut. Reset pending evidence,
-censor all possibly live remainders, and record unknown exposure. Resume only
-for new orders after both keys have trustworthy snapshot bases, usable
-decoder state and agreement. A mirror break needs fresh bases for both; a
-good correcting snapshot may itself supply its key's new base. No backfill or
-automatic resurrection. A quiet valid ladder alone is not a detected gap.
-Undetectable loss on an unsequenced feed remains a limitation.
+an operations cut. Reset evidence; no trade service until after re-anchor.
+Require usable, agreeing books and fresh bases for both after mirror loss
+or invalidation. A correcting snapshot can supply its own base. Quiet is
+not a gap. Unsequenced feeds can hide loss.
+
+**Pre-result reconnect rule.** Freeze all rests and placements in flight
+at onset, including pending cancels. No new service or entry. Cancel, expiry
+or arrival during the break cannot remove the uncertainty. At the first
+valid re-anchor within **10 s inclusive**, end every frozen order. For an
+economic bid p impute the entire remaining size when best bid < p or ask ≤ p;
+for an ask p when best ask > p or bid ≥ p. Missing sides do not satisfy a
+comparison. Otherwise cancel with zero incremental fill. Confirm at recovery,
+at the native limit, across all paths (full or unchanged preserves prefix
+order). No print budget, no initial mid. Hedge only from confirmation.
+Without timely recovery, including departure or end, censor and mark exposed
+paths incomplete permanently. No resumed priority. This stress assumption
+avoids discarding games on routine slate reconnects; it is not observed flow.
 
 ## 4. Link once, in either arrival order
 
@@ -282,9 +294,9 @@ invent a block filter or infer settlement from a print.
 Join at the back: ahead A = displayed size at our price, possibly zero, in
 all variants. Never write our size to the book. Additions go behind us.
 Only at maturity of a positive unlinked residual, for an eligible order at
-that level, set `A = min(A − credit, D − R)` using current A and original
-pre-operation depth D. The cap rules out more survivors ahead than the
-residual permits. Do not use today's depth, cap on sight, or subtract the
+that level, set `A = min(A − credit, D − full_drop)` using current A and original
+pre-operation depth D. The cap is displayed depth immediately after that
+operation, even on a mixed drop. Do not cap on sight or subtract the
 linked portion again. A fully linked drop has no maturity step.
 
 | Variant | Credit for residual R out of pre-drop D > 0 |
@@ -382,8 +394,8 @@ missing and censored quantity per horizon. Aggregate signed sums and matched
 quantity separately, never average missing marks as zero. Do not compare
 spread and drift on different samples.
 
-**Inventory is a step function.** In each variant emit a position/cash change
-and updated risk on every positive fill. Between changes retain the last
+**Inventory is a step function.** Update balances and risk internally on
+every fill and live-size change. Between changes retain the last
 balances, include the quiet tail and report closing balances, peak absolute
 position per native outcome and time integral of signed position (scale-18
 atoms × ns). No cross-token netting of positions or collateral transfers.
@@ -408,7 +420,10 @@ loss. Do not assume favorable offsets, queue advancement or future fees.
 **Unknown exposure persists.** Log bad intervals per market, including quiet
 time and the time to recovery or end. On a break record per-order remaining
 size as a possible unobserved fill in `[0, remaining]`, including orders in
-flight through the break. Stop simulating these orders. Flag a split cancel
+flight through the break. Report §3 imputations separately, including their
+quantity and normal floors with and without imputed cash, fees and payouts
+on the same tape. Short resolved breaks alone do not invalidate the modeled
+path. Flag a split cancel
 race or unlinked eligible print likewise (upper size limited by its volume).
 These ranges overlap, are not additional fills and must never be summed as
 independent trades. From such an incident with possible exposure, label the
@@ -429,8 +444,9 @@ later void back into the order schedule.
 
 ## 8. Proposed closed V1 contract and resource budget
 
-Separate attempt output: `passive.ndjson.zst` and `passive.json` (manifest
-last). These are **new** files only. Use [encoded](../../replay/preparation.py)
+Step 1 exposes a streaming SDK ledger, not a strategy or publisher. For later
+standalone validation use `passive.ndjson.zst` and `passive.json` (manifest
+last). Use [encoded](../../replay/preparation.py)
 plus LF, [LineWriter](../../replay/strategy_sdk.py) and
 [finish_frame](../../replay/economic_sdk/framing.py), one checksummed level-3
 Zstandard frame, fsync/rename and directory fsync, then durable manifest.
@@ -478,9 +494,9 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
   A `book` is `[instrument,orientation]`. An `asset` is the Fee SDK identity
   `[kind,chain,token]`. Scope, plans and rules supply units. Where economics
   are absent keep gross in a separate unbound market ledger, asset null;
-  do not combine it with other markets. For a single cause emit the command
-  first if any, then incidents, then order or fill immediately followed by
-  its risk row if due. Report marks by due time then fill row number. At end
+  do not combine it with other markets. Keep command, order, incident and mark
+  callbacks for SDK validation only. Persist fills and terminal summaries,
+  not per-transition risk. Report marks by due time then fill row number. At end
   close intervals and orders, flush marks, then inventory, portfolio and
   coverage in that order, each sorted by its identifying fields.
 
@@ -488,13 +504,12 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
 |---|---|---|
 | `command` | `{id,action,target,book,side,price,qty,expiry_ns,delay_ns}` | §2 decision; `place` or `cancel`; target ID null for place; book through expiry null for cancel, otherwise native `BUY`/`SELL` with nullable expiry; delay is nullable observed taker delay at decision. |
 | `order` | `{id,event,remaining,ahead,flags}` | Placement ID, T(event), T(size), T(barrier?). Events `rest`, `cancel_pending`, `cancel`, `expire`, `reject`, `censor` or `noop` per variant. Null barrier when not live. Terminal rows show unexecuted quantity. Full is implicit at zero on a fill. |
-| `fill` | `{id,trade,drop,print_qty,drop_qty,slice_qty,mode,before,qty,cumulative,fee,flags}` | One per order receiving any quantity per slice. Two refs, original quantities, intersection, `at` or `through`, T(ahead?), T(increment), T(total), T(fee?). Use pair of refs as slice ID, never add repeated slice sizes. Row n is fill ID for marks. |
+| `fill` | `{id,trade,drop,print_qty,drop_qty,slice_qty,mode,before,qty,cumulative,fee,flags}` | One per order receiving any quantity. Two refs, original quantities, intersection, `at` or `through`, T(ahead?), T(increment), T(total), T(fee?). For `imputed` both refs, all three evidence sizes and ahead entries are null. Row n is fill ID for marks. |
 | `mark` | `{fill,horizon_ns,mid0,mid,spread,adverse,gross,net,reason}` | One per fill row per horizon. Nullable doubled mids; four T(signed?) numerators per §7. Null for no fill. Reason in precedence order `break`, `end`, `no_mid`, `ok`. At epoch end flush affected marks in fill/horizon order. |
-| `risk` | `{asset,market,book,position,cash,net_position,net_cash,worst,key,net_worst,net_key,stress,incomplete}` | After each fill and live-size change, plus at first uncertainty per affected ledger. Native book touched, asset as above. T(signed balances and worst values), T(outcome key), T(boolean) for incomplete. Net slots nullable. Stress is gross stressed loss. |
 | `incident` | `{market,id,reason,from_ns,until_ns,possible}` | Health interval emitted at close, or point diagnostic on discovery. ID nullable for market-wide incidents; `possible` T(upper size) per affected order, null if inapplicable. Include an order incident at onset, not just at recovery. |
 | `inventory` | `{market,book,claim,close,peak_abs,integral,net_close}` | Per admitted book and original effective claim at end, including departures. T(signed), net nullable. |
-| `portfolio` | `{asset,market,cash,net_cash,max_loss,net_max_loss,max_stress,incomplete}` | At end per ledger; market null unless unbound. T(balances or losses), net nullable, T(boolean). |
-| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,filled,flagged_orders,flagged_qty,marks}` | Per selected market at end. Fields prints through censored_drop in native atoms (§4); skipped observations and ambiguous pairs are counts. Fills, flagged distinct order counts and flagged filled sizes are triples. Marks sorted by horizon. |
+| `portfolio` | `{asset,market,cash,net_cash,worst,key,net_worst,without_imputed,net_without_imputed,max_loss,net_max_loss,max_stress,incomplete}` | At end per ledger; market null unless unbound. Triples, including first minimizing gross key and both floors excluding imputation; net nullable. |
+| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,filled,imputed,flagged_orders,flagged_qty,marks}` | Per selected market at end. Native atoms (§4); skipped and ambiguous are counts. Fills, imputed subset, flagged orders and flagged filled sizes are triples. Marks sorted by horizon. |
 
 `fee` for positive quantity is `{assessment,evidence,assumptions,charges,
 quote_delta,position_delta,reason}`. Assessment is nullable identity hash,
@@ -516,12 +531,9 @@ fill row. Propagate these flags (§§2–5) to subsequent fills; count any resti
 order ever flagged and its entire filled size once, including earlier partials.
 Use the same flag set across variants, taking the union on the affected order.
 
-**Audit.** An independent reader rebinds snapshot, policy, fee pins and tape,
-replays the evidence for a deep check, and recomputes linkage, order priority,
-queue caps, print budgets, prefix ordering, fee IDs, marks, unknown intervals,
-inventory, masks and end rows. A structural read alone cannot verify omitted
-prints or queue advances. Reject extra or missing horizon rows, summary-only
-results, single-variant reports and incomplete frames.
+**Audit.** At publication require structural checks, independent reconciliation
+of net cash plus payouts to attribution and byte-identical rerun. A structural
+reader cannot detect omitted prints or validate unrecorded queue advances.
 
 **Bounds and expected work.** Use [StateBudget](../../replay/economic_sdk/bounds.py)
 before retention, including mirrors, timing queues, metadata, fee state and
@@ -609,6 +621,11 @@ percentiles; quantities below are contracts/shares, not dollar volume.
 * **Delay.** Indexed execution terms showed zero for all 65 selected PM
   markets; Kalshi terms were null. This contradicts a universal sports delay,
   not the market-specific lookup. It tells us nothing about live cancel lag.
+* **Kalshi sizes.** Fractional / all prints (below one): KXNBAGAME
+  8,550/11,437 (2,371), KXNBASPREAD 1,573/3,837 (621), KXNBATOTAL
+  2,320/4,227 (1,516). Pin .01 minimum and step for IOCs/exits on these
+  series, **assumed, supported by prints**. Use whole contracts absent prior
+  fractional evidence for a series. Never learn eligibility from future prints.
 
 ### Calibration and smallest discriminating live check
 
@@ -658,13 +675,13 @@ Stress flags do not suppress these deliberately large toy orders.
 | B. Empty and reform | Size 3 behind 4. Delete 4, add 6, mature old 4. `T(3)`. Repeat canceling and rejoining before maturity after the add. | All 0 on deletion. Survivor ahead all 0 at maturity then fills all 3. Rejoin ahead all 6 then all 3, fills all 0. |
 | C. Through and slot | Bid 4 at .41 behind 3. Try another at .40 in flight and again while resting. Sell `T(2)` at .40, then `T(1)` at .41. | Both duplicate attempts rejected all 0. Original fills all 2 then all 3 cumulative at .41. |
 | D. Partial cap | Native atoms: size 4 behind 8, add 2, drop 7. Before maturity ahead all 8. Credit `[0,5,7]` then cap at 3. Add 4 and `T(4)`. | Ahead `[3,3,1]` at maturity, fills all 0 then `[1,1,3]`. |
-| D2. Mixed drop | Native atoms: size 4 behind 8, add 2, drop 8. Link 3 before maturity: ahead all 5. R = 5; cap at 5, not 2. Add 4 and `T(4)`. | All 0 through maturity, ahead `[5,3,0]`, then `[0,1,4]` filled. |
+| D2. Mixed drop | Native atoms: size 4 behind 8, add 2, drop 8. Link 3: ahead all 5. R = 5; credit `[0,2,5]`, cap at 2. Add 4 and `T(4)`. | All 0 through maturity, ahead `[2,2,0]`, then `[2,2,4]` filled. |
 | E. Either order, one residual | Size 5 behind 2; add 8. Drop 8 and two prints 2 and 3 at that key within W. Run drop first and drop last. Slices 2,3 pay 2 outside then 3 inside. Residual 3 matures with ahead zero. | First slice all 0, second all 3 only on confirmation, then unchanged. Reversing receipts changes times, not totals here. Duplicate disposition adds zero. |
 | F. Latency and cancel | Times in ms. Decide 0, arrive 10 at an empty bid, add 8 at 11. Cancel requested 12, due 20. Print/drop 13/14 size 2. Next pair 19/20 size 3. Order size 5. | All 0 at 13, all 2 at 14 while cancel pending. Cancel wins tie at 20, all 2 final; race upper all 3. Expiry 20 instead gives the same result. |
 | G. Cancel then place | Both lags 2 ms. Size 3 arrives at 2 on empty level; add 5. Cancel requested 3, due 5. Place again at 5, arrive 7. `T(2)` at 4, `T(1)` at 6, `T(2)` at 8. Expire at 9. | Old all 2, canceled; no service at 6. New ahead all 2 at 7, expires all 0. Marketable arrival rejects all 0. |
 | H. Native sides | Kalshi BUY NO .60 size 3 at empty level, add 4 NO. YES bid-aggressor `T(2)` at .40. Separately PM BUY A .40 size 3, add 4 mirrored shares. BUY B `T(2)` at .60 with both reflected updates. | Kalshi all 2 NO at .60, PM all 2 A at .40, not 4. Repeating with wrong aggressor and same drops gives all 0; a lone PM mirror child breaks health, all 0. |
 | I. Missing evidence | Size 4 at empty bid, add 6. Drop 2 alone, then a print 2 more than W later, no new decrement. In a fresh run split a pair by exactly W, then W+1 ns, then by a join. | Lone drop and late print all 0; exact W all 2; W+1 all 0; join between receipts all 0. No later correction. |
-| J. Recovery | Size 4 rests from 1, add 5, `T(1)` at 2. Gap at 3, print 2 at 4, valid re-anchor at 8, `T(2)` at 9. | All 1 throughout after 2. Unknown interval `[3,8)`, upper all 3, no resumed priority. A mark crossing 3 stays null. |
+| J. Recovery | Size 4 rests from 1, add 5, `T(1)` at 2. Gap at 3, print 2 at 4, valid re-anchor at 8, `T(2)` at 9 (seconds). | All 1 until recovery. Adverse: all 4 including 3 imputed; otherwise all 1. Neither resumes. Crossing marks null. Repeat at 10 s inclusive, later or missing: only late/missing leave unknown all 3. In flight at break: adverse imputes all 4. |
 | K. Rounding | Native atoms: ahead 3, add 2, mature drop 2. Neutral credits `floor(6/5)=1`; ahead `[3,2,1]`. `T(3)` against order of at least 3 atoms. | `[0,1,2]` atoms; no fractional credit carried. PM dust diagnostic if applicable. |
 | L. One print across scopes | Size 6 behind 1, add 6. Sell print 5, drop 2, healthy boundary, drop 4 within W. | All 0 then all 1 then all 4. Residual 1 matures without service. On departure or claim change instead, all 1 retained, possible all 5, no second service. At .40 cash −.40, worst loss .40 still counts. |
 | M. PM hold and grid | A size-5 bid joins an empty .40 level at 10 ms, then 5 shares add behind. Confirm an opposing `T(2)` at 20 ms. Repeat with decision terms 0, 1,000 ms and null. Separately, a .401 order valid at decision faces a .01 grid at arrival. | All 2 at 20 ms in each delay run, never at 1,020 ms. Off-grid arrival all 0. |
@@ -692,20 +709,5 @@ shapes, one print split over drops, equal-time ordering, complement
 reflection, changing grid, positive/zero/null delay, quiet timers, one-sided
 marks, fee rounding on multiple partials, mask conflicts and order-state reset.
 Compare every common prefix with different futures. Require dense/sparse and
-repeat-run byte equality, tamper rejection (including a validly rehashed bad
-ledger), hard budget failures, existing taker goldens and unmodified outputs
-for all existing strategies. These are future tests, not results of this design.
-
-## Decisions for the user
-
-Recommendations are the proposed rules above. Impact is directional where
-the tape cannot identify a live counterfactual.
-
-| Choice | Recommendation and alternative | Likely effect |
-|---|---|---|
-| Linkage and races | Require both messages within 100 ms and equal event ms, credit at second. Alternative: fit a separately reviewed PM clock regime or admit unpaired prints. | 5 ms loses ~4% of Kalshi volume here. Strict PM can lose most support elsewhere. Races can erase a whole fill. Review below 95% coverage. |
-| Complement and through priority | One mirrored PM queue and one capped through budget. Alternative: require same-token or exact-price prints only. | Summing mirrors doubles depth here. Restricting routes or through service can remove all fills at an improved price. |
-| Timing | Pin placement and cancel separately. Start with 100 ms each, repeat at 25 and 250 ms independently. No maker hold; stress an extra observed PM delay separately. | High for short quotes. Zero extra delay here, potentially seconds elsewhere. No live latency estimate. |
-| Entry rules and dust | Pin explicit grids/minima, flag assumptions and divisible dust. Alternative: exclude unverified rules or censor dust consistently across variants. | Eligibility can change entirely; dust below .01 per affected remainder, though later priority can amplify it. |
-| Size and data quality | Flag 5% depth/1% flow/5% print, censor on breaks, review flagged and clean cohorts separately. Alternative: exclude flagged orders at entry, or restart old orders after gaps. | Potentially high in thin books; median PM print already takes ~9.6% of displayed depth. A gap can hide the whole remainder. |
-| Fees and risk | Per-slice maker fees, fixed four horizons, asset-separated normal settlement, no incentives or void payoff. Alternative: aggregate by print, add longer marks or separately evidence void rules. | Rounding can consume a small spread; longer horizons increase censoring. A void or assumed asset conversion can change the entire apparent hedge. |
+repeat-run byte equality, hard budget failures and existing taker goldens.
+Tamper rejection belongs to the later strategy reader gate.
