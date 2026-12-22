@@ -10,8 +10,8 @@ the result back. No worker needs a copy of the captured data. Nothing is split i
 advance, and a worker may join, leave or crash at any time.
 
 It does not replace the [local bench](LOCAL_REPLAY_BENCH_V1.md) for one-off checks, or
-the [corpus runner](../replay/corpus/README.md), whose per-bundle result layout the
-downstream extraction still expects (§8).
+the [corpus runner](../replay/corpus/README.md). `export` writes pool results in that
+runner's per-event layout for the downstream tools (§8).
 
 ## 1. Parts
 
@@ -145,8 +145,27 @@ pool/
 ```
 
 Results are stored per event **and** strategy. A completed-result reader must run with the
-event package as its working directory; `fetch` copies both. The corpus extraction and
-aggregation tools read the corpus runner's per-bundle layout and do not read this one yet.
+event package as its working directory; `fetch` copies both.
+
+### For extraction and aggregation
+
+Those tools read the corpus runner's layout, one directory per event. `export` writes it
+from a fetched copy:
+
+```bash
+python -m replay.pool fetch http://<addr>:8787 --token <file> SUBMISSION COPY
+python -m replay.pool export COPY RESULTS_ROOT      # RESULTS_ROOT/<key>/<bundle_id>/
+```
+
+Strategy output files are copied unchanged and checked against the hashes the coordinator
+accepted. An event is exported only when every strategy of the submission has a result;
+the others are named and the exit status is 1. Running it again adds events that finished
+since. The key covers the build key, strategy settings and versions, so results of
+different settings never share a directory.
+
+The pool runs each strategy alone, so the one attempt directory there joins what were
+separate runs, and `run/SUCCESS.json` is not a supervisor document. Each run's own
+documents are under `pool/<group>/`. `corpus verify --deep` does not apply to an export.
 
 Nothing is deleted automatically on the coordinator. After a build-key change the old
 packages stay until an operator removes them. Workers evict their least recently used

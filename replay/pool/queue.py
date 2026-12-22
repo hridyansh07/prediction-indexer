@@ -334,7 +334,7 @@ class Queue:
 
     def results(self, submission):
         """Every job of a submission with the identity of its committed result."""
-        return [dict(r) for r in self._all(
-            "SELECT job, name, bundle_id, state, package, result, code, worker, seconds, confirmed FROM jobs"
+        return [{**r, "document": json.loads(r["document"])} for r in self._all(
+            "SELECT job, name, bundle_id, state, package, result, code, worker, seconds, confirmed, document FROM jobs"
             " JOIN submission_jobs USING (job) WHERE submission = ? AND kind = 'replay' ORDER BY bundle_id, name",
             submission)]

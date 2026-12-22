@@ -5,6 +5,7 @@ On the coordinator:   python -m replay.pool init DIR
 On every worker:      python -m replay.pool work http://ADDRESS:8787 --token FILE --cache DIR
 Where the spec is:    python -m replay.pool submit http://ADDRESS:8787 --token FILE SPEC --event-file BINARY
 Anywhere:             python -m replay.pool {status,recheck,fetch} http://ADDRESS:8787 --token FILE ...
+For analysis:         python -m replay.pool export COPY RESULTS_ROOT
 
 Contract and setup: docs/REPLAY_POOL_V1.md.
 """
@@ -106,9 +107,24 @@ def fetch(client, args):
                 client.download(base + item["path"], target / item["path"], sha256=item["sha256"], size=item["byte_length"])
             marker.rename(target / RESULT)
         done += 1
+    root.mkdir(parents=True, exist_ok=True)
     (root / "submission.json").write_text(json.dumps(rows, indent=1) + "\n")
     print(f"{done} of {len(rows)} results are in {root}")
     return 0
+
+
+def export(args):
+    from replay.pool.export import export as run
+    try:
+        directory, new, kept, unfinished = run(args.copy, args.results_root)
+    except ValueError as error:
+        raise SystemExit(f"refused: {error}") from error
+    if directory is not None:
+        print(f"{new} events exported, {kept} already there: {directory}")
+    if unfinished:
+        print(f"{len(unfinished)} events are left out because some of their strategies have no result: "
+              + ", ".join(unfinished[:5]) + (" ..." if len(unfinished) > 5 else ""))
+    return 1 if unfinished else 0
 
 
 def main(argv=None):
@@ -152,11 +168,16 @@ def main(argv=None):
     add = remote("recheck", "run some finished jobs again and compare the bytes")
     add.add_argument("submission")
     add.add_argument("count", type=int)
+    add = commands.add_parser("export", help="lay a fetched copy out for the corpus extraction and aggregation tools")
+    add.add_argument("copy", type=Path, help="a directory written by fetch")
+    add.add_argument("results_root", type=Path)
     add = remote("fetch", "copy a submission's results here")
     add.add_argument("submission")
     add.add_argument("directory", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "export":
+            return export(args)
         if args.command == "init":
             args.directory.mkdir(parents=True, exist_ok=True)
             print("created", create_token(args.directory / "token"))

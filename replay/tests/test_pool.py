@@ -11,8 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from replay import event_file, semantics
+from replay.corpus import results as corpus_results
 from replay.fees.artifacts import load_catalog
 from replay.pool import code as codes, package as packages
+from replay.pool.__main__ import main
 from replay.pool.build import needs
 from replay.pool.client import Client, Unreachable
 from replay.pool.coordinator import Coordinator, make_server
@@ -176,7 +178,6 @@ class PoolTests(unittest.TestCase):
         [w.work(until_idle=True) for w in (one, two)]
         self.wait(lambda: all(r["confirmed"] == 1 for r in self.coordinator.queue.results(reply["submission"])))
         # Copies for analysis are readable where they land.
-        from replay.pool.__main__ import main
         token = self.root / "token"; token.write_text(TOKEN.hex()); token.chmod(0o600)
         with patch("sys.stdout", io.StringIO()):
             self.assertEqual(main(["fetch", f"http://127.0.0.1:{self.port}", "--token", str(token),
@@ -190,6 +191,55 @@ class PoolTests(unittest.TestCase):
             os.chdir(previous)
 
     # -- machines that disappear --------------------------------------------------------------
+
+    def test_an_exported_submission_is_a_corpus_result(self):
+        limited = json.loads(json.dumps(self.groups[0]))
+        limited["name"] = "refused"
+        limited["config"]["no_such_field"] = 1
+        submission = self.ready([*self.groups, limited])
+        token, copy, out = self.root / "token", self.root / "copy", self.root / "corpus"
+        token.write_text(TOKEN.hex()); token.chmod(0o600)
+
+        def cli(*args):
+            with patch("sys.stdout", new_callable=io.StringIO) as printed:
+                return main(list(map(str, args))), printed.getvalue()
+
+        def fetch():
+            shutil.rmtree(copy, ignore_errors=True)
+            self.assertEqual(cli("fetch", f"http://127.0.0.1:{self.port}", "--token", token, submission, copy)[0], 0)
+
+        fetch()
+        code, printed = cli("export", copy, out)
+        self.assertEqual(code, 1)                                  # nothing is finished: say so, write nothing
+        self.assertIn(self.bundle, printed)
+        self.assertFalse(out.exists())
+        self.worker("one", slots=3).work(until_idle=True)
+        self.wait(lambda: "verifying" not in str(self.states()) and "queued" not in str(self.states()))
+        self.assertEqual(self.states()["refused"], ["excluded"], self.lines)
+        fetch()
+        self.assertEqual(cli("export", copy, out)[0], 0)
+        directory, = out.iterdir()
+        event = directory / self.bundle
+        receipt = corpus_results.verify(event)
+        self.assertTrue(receipt["corpus_key"].startswith(directory.name))
+        self.assertEqual((receipt["status"], [row["group"] for row in receipt["excluded_groups"]]), ("SUCCESS", ["refused"]))
+        result = json.loads((event / "result.json").read_bytes())
+        self.assertEqual([g["name"] for g in result["groups"]], ["complement", "coverage"])
+        self.assertEqual(result["context"]["snapshot_sha256"],
+                         digest((event / "context/context.json").read_bytes()))
+        attempt = json.loads((event / "run/SUCCESS.json").read_bytes())["attempt"]
+        filed, expected = tree(event / "run" / attempt / "complement/output"), dict(self.streamed)
+        self.assertEqual(json.loads(filed.pop("content_receipt.json"))["semantic_sha256"],
+                         result["groups"][0]["receipt"]["semantic_sha256"])
+        expected.pop("content_receipt.json")
+        self.assertEqual(filed, expected)
+        # Again: nothing is rewritten. Damage in the copy never reaches a committed result.
+        self.assertIn("0 events exported, 1 already there", cli("export", copy, out)[1])
+        victim = next((copy / "results" / self.bundle / "coverage").rglob("intervals.ndjson"))
+        victim.write_bytes(victim.read_bytes() + b"{}\n")
+        with self.assertRaisesRegex(SystemExit, "damaged"):
+            cli("export", copy, self.root / "other")
+        self.assertEqual([p for p in (self.root / "other").rglob("*") if p.is_file()], [])
 
     def test_a_dead_workers_job_moves_on_and_its_late_result_is_only_compared(self):
         submission = self.ready([self.groups[1]])
