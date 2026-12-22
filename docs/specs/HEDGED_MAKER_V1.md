@@ -20,6 +20,8 @@ Branch mutable state: every path owns orders, timers, fees, inventory,
 consumed depth, hedges and stops. P/N/O feedback can change the command tape,
 so neither profits nor fills need be ordered. Never sort them. Require prefix
 ordering separately on frozen commands with shared admission in passive tests.
+One mirror and one linker per market serve every path; per-path state is only
+orders, queues, balances and policy. Never rebuild public state per path.
 
 Use [outcome_scope](../../replay/economic_sdk/outcomes.py), `market_type`
 in `outcomes.document.markets` (`moneyline_2way`, `point_spread`, `total_points`)
@@ -215,7 +217,9 @@ without gating. Decide independently per direction and block:
    5 s and none at adjusted 30 s. Include dust and exits in denominator.
 2. Otherwise `insufficient` for unknown exposure, incomplete execution,
    missing attribution, unverified settlement or applicable fees, insufficient
-   support or >10% imputed neutral quantity in any gated neutral cell.
+   support, or >10% imputed or >1% missed neutral quantity (both against
+   filled) in any gated neutral cell. Missed is the bounded evidence gap of
+   passive §7, which alone never makes a path unknown.
    Require ≥30 eligible games, ≥20 active neutral games, ≥100 distinct filled
    neutral maker orders and ≥500 neutral units per gated neutral cell, plus
    ≥10 active base pessimistic games. At base and 250/250 require ≥95% print
@@ -241,10 +245,12 @@ from zero, time then P/N/O then `policy|unhedged`, then §2 order. Exact bodies:
 | attempt | `{id,lots,stage,book,qty,limit,delay_ns,due_ns,reason}` FIFO fill row IDs, primary/retry/final/flatten, null unavailable terms |
 | result | `{id,filled,remaining,h0,h1,taken,reason}` one per attempt, nullable unknown fill, per-lot origin marks, ordered `[price,qty,fee]` levels |
 | stop or breach | `{market,lot,reason,observed,limit}` once per transition, IDs null if event-wide |
-| summary | `{family,orders,filled_orders,filled,imputed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,incomplete}` |
+| summary | `{family,orders,filled_orders,filled,imputed,missed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,incomplete}` |
 
 End summaries in moneyline/spread/total/event order. Peaks and nine void
-tuples event-only. Quantities across books and amounts scale 18. Reasons
+tuples event-only. Quantities across books and amounts scale 18. All
+cross-venue quantities inside the policy use integer 10^-6 units, prices
+10^-4 and money 10^-18. Reasons
 and block counters: route, grid, minimum, book, stale, delay, fee, depth,
 margin, occupied, quantity, capital, loss, deadline, partial, miss, unknown,
 stop, end, ok. Structural reader checks closed keys, pins, complete cells,
