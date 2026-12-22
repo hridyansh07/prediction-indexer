@@ -634,26 +634,30 @@ def _build(bundle_id, interval, store, derivatives_root, materializer, window_se
 def _build_cached(bundle_id, interval, store, derivatives_root, materializer, window_seconds,
                   remotes, producer, scratch, cache):
     pins = {remote.window_start_ns: cache.lookup(remote, producer) for remote in remotes}
-    runs = []
-    for remote in remotes:
-        if pins[remote.window_start_ns] is not None:
-            continue
-        if not runs or runs[-1][-1].window_end_ns != remote.window_start_ns:
-            runs.append([])
-        runs[-1].append(remote)
-    _check_canonical_budget([remote for run in runs for remote in run])
-    built = {}
-    for run in runs:
-        run_scratch = scratch / f"run-{run[0].window_start_ns}"
-        _owned_root(run_scratch, "cache miss scratch")
-        _, sources = _materialize((run[0].window_start_ns, run[-1].window_end_ns), store,
-                                  materializer, run, producer, run_scratch)
-        built.update((remote.window_start_ns, pin) for remote, pin in zip(run, sources, strict=True))
-    _tree_bytes(scratch, MAX_BUILD_SCRATCH_BYTES)
-    for remote in remotes:
-        if pins[remote.window_start_ns] is None:
-            pins[remote.window_start_ns] = cache.install(built[remote.window_start_ns], remote, producer,
-                                                        derivatives_root, materializer, scratch)
+    missing = [remote for remote in remotes if pins[remote.window_start_ns] is None]
+    if missing:
+        with cache.building(missing, producer):
+            # Another bundle may have prepared some of these while this one waited.
+            cache.diagnostics["misses"] -= len(missing)
+            pins.update({remote.window_start_ns: cache.lookup(remote, producer) for remote in missing})
+            missing = [remote for remote in missing if pins[remote.window_start_ns] is None]
+            runs = []
+            for remote in missing:
+                if not runs or runs[-1][-1].window_end_ns != remote.window_start_ns:
+                    runs.append([])
+                runs[-1].append(remote)
+            _check_canonical_budget(missing)
+            built = {}
+            for run in runs:
+                run_scratch = scratch / f"run-{run[0].window_start_ns}"
+                _owned_root(run_scratch, "cache miss scratch")
+                _, sources = _materialize((run[0].window_start_ns, run[-1].window_end_ns), store,
+                                          materializer, run, producer, run_scratch)
+                built.update((remote.window_start_ns, pin) for remote, pin in zip(run, sources, strict=True))
+            _tree_bytes(scratch, MAX_BUILD_SCRATCH_BYTES)
+            for remote in missing:
+                pins[remote.window_start_ns] = cache.install(built[remote.window_start_ns], remote, producer,
+                                                            derivatives_root, materializer, scratch)
     ordered = tuple(pins[remote.window_start_ns] for remote in remotes)
     if sum((pin.directory / name).stat().st_size for pin in ordered for name in DERIVATIVE_FILES) > MAX_DERIVATIVE_BYTES:
         raise BundleFailure("integrity_failure", "aggregate derivative bytes exceed budget")

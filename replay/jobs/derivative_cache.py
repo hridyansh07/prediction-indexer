@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from archive.common.durable import fsync_directory, remove_durable, write_json_durable
@@ -52,8 +52,9 @@ class DerivativeCache:
             raise ValueError("derivative_cache.max_bytes must be a positive integer")
         self.root, self.max_bytes = Path(root), max_bytes
         self.derivatives = self.root / "derivatives"
-        self.index, self.touches, self.leases = (self.root / name for name in ("index", "touches", "leases"))
-        for path in (self.root, self.derivatives, self.index, self.touches, self.leases):
+        self.index, self.touches, self.leases, self.builds = (
+            self.root / name for name in ("index", "touches", "leases", "building"))
+        for path in (self.root, self.derivatives, self.index, self.touches, self.leases, self.builds):
             bundle._owned_root(path, "derivative cache")
 
     @contextmanager
@@ -214,6 +215,20 @@ class WindowLease:
                     return pin
         self.diagnostics["misses"] += 1
         return None
+
+    @contextmanager
+    def building(self, remotes, producer):
+        """Hold these windows while they are prepared, so bundles built together prepare each only once.
+
+        Locks are taken in window order, so two bundles cannot wait for each other, and a
+        dead process releases its own. Never call this while holding the cache lock.
+        """
+        with ExitStack() as held:
+            for remote in sorted(remotes, key=lambda remote: remote.window_start_ns):
+                digest = hashlib.sha256(encoded(_key(remote, producer))).hexdigest()
+                handle = held.enter_context(open(self.cache.builds / digest, "a+b"))
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     def install(self, source, remote, producer, private_root, materializer, scratch):
         key = _key(remote, producer)

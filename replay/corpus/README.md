@@ -154,6 +154,11 @@ counts exact derivative and index bytes, evicts unleased LRU entries and
 installs atomically. No eviction is performed by that bundle during its bench;
 other lanes may evict only addresses outside live leases.
 
+Bundles built at the same time prepare a shared window once: a bundle holds
+`building/<key hash>` (flock, taken in window order) for each window it is
+preparing, and one that needs the same window waits and then reads it from the
+cache. Bundles without a common missing window do not wait for each other.
+
 If an entry cannot fit, the bundle continues with a verified private derivative
 under its work directory. The cache remains within `max_bytes` after admission;
 live entries are never evicted to make room. All-hit bundles use the cache's
