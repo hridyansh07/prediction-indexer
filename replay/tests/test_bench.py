@@ -382,6 +382,47 @@ class BenchTests(unittest.TestCase):
         self.assertNotIn('https://', str(error.exception))
         self.assertNotIn('https://', (self.root / 'source-fail/bench_prepare.json').read_text())
 
+    def test_prepare_from_a_targeter_index_without_universe_or_network(self):
+        from archive.storage.base import INDEPENDENT
+        from archive.storage.local import LocalObjectStore
+        from replay.targeter_index import TargeterIndex, build_index
+        from tests.test_event_universe_store import G1, R1, _publish_run, _selection_report
+        store = LocalObjectStore(self.root / 'archive', store_id='archive', durability=INDEPENDENT)
+        report = _selection_report(R1, G1)
+        for venue, ids in (('kalshi', ['series']), ('polymarket', ['123', '987'])):
+            report['selection']['targets'][venue][0]['subscription_ids'] = ids
+        _publish_run(store, report)
+        index = self.root / 'index'
+        build_index(store, index, code_revision='test', temp_root=self.root / 'tmp')
+        reader = TargeterIndex(index)
+        entry = reader.event_entry('bundle-1')
+        self.assertEqual(entry['event_id'], reader.index['bundles']['bundle-1']['event_id'])
+        cfg = self.root / 'prepare.json'
+        write_json(cfg, config(reader.selection_detail(reader.history('bundle-1')[0]['run_id'], 'bundle-1')))
+        with patch.dict(os.environ, {}, clear=True), patch('socket.socket.connect', side_effect=AssertionError('network')):
+            self.assertEqual(bench_main(['prepare', str(cfg), str(self.root / 'indexed'), '--index', str(index)]), 0)
+        report = read_json(self.root / 'indexed/bench_prepare.json')
+        self.assertEqual(set(report), {'version', 'source', 'config_sha256', 'snapshot_sha256', 'outcomes',
+                                       'scope_outcome_books', 'error'})
+        self.assertEqual(report['version'], 2)   # version 1 stays the URL record, unchanged
+        self.assertEqual(report['source'], {
+            'kind': 'targeter_index', 'index_sha256': hashlib.sha256((index / 'index.json').read_bytes()).hexdigest(),
+            'event_id': entry['event_id'], 'event_file_sha256': entry['file_sha256'],
+            'event_input_sha256': entry['input_sha256']})
+        self.assertEqual(report['outcomes'], {'provider': 'universe', 'unavailable': None})
+        self.assertEqual(load_snapshot(self.root / 'indexed')['version'], 3)
+
+        # Two sources, or a bundle the index lacks, are refused before any output exists.
+        with patch.dict(os.environ, {'UNIVERSE_BASE_URL': 'https://exported.invalid'}):
+            self.assertEqual(bench_main(['prepare', str(cfg), str(self.root / 'both'), '--index', str(index)]), 1)
+        absent = self.root / 'absent.json'; write_json(absent, {**read_json(cfg), 'bundle_id': 'absent'})
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(bench_main(['prepare', str(absent), str(self.root / 'none'), '--index', str(index)]), 1)
+            self.assertFalse((self.root / 'both').exists() or (self.root / 'none').exists())
+            path = index / entry['file']; path.write_bytes(path.read_bytes() + b' ')
+            self.assertEqual(bench_main(['prepare', str(cfg), str(self.root / 'tampered'), '--index', str(index)]), 3)
+        self.assertIn('does not match index.json', read_json(self.root / 'tampered/bench_prepare.json')['error']['message'])
+
     def test_no_dotenv_read_even_when_cwd_has_different_setting(self):
         # Only hand-authored test scratch; no repository secret is inspected.
         dotenv = self.root / '.env'; dotenv.write_text('UNIVERSE_BASE_URL=https://wrong.invalid\n')
