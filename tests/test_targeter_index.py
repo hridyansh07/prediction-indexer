@@ -8,6 +8,7 @@ reads must be equal.
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -197,6 +198,70 @@ class TargeterIndexLeagueTests(_Archive, LeagueTestCase):
         or_tie = claims[("polymarket:sp-half", "claim=1")]
         # Rebuilt without ties_possible these two would be one claim.
         self.assertNotEqual(moneyline, or_tie)
+
+    def _ladder_grows_after_a_total_closes(self, **closed_changes):
+        """Two runs: a Polymarket total closes as Kalshi lists another line.
+
+        A points outcome key is a rank among the listed thresholds, so the new
+        line changes the space shape and with it every claim ID. The closed
+        market is excluded from the second run's claims, so its only recorded
+        claim IDs belong to the first run's shape.
+        """
+        (bundle,) = self.bundle()[0]
+        _analysis, report, events, markets = self._report(bundle)
+        _publish_run(self.objects, report, catalog_rows=(events, markets))
+
+        by_id = {market.target_id: market for market in bundle.markets}
+        total = by_id["kalshi:KXNBATOTAL-26AUG03PORCHA-212"]
+        added = replace(
+            total,
+            venue_market_id="KXNBATOTAL-26AUG03PORCHA-230",
+            subscription_ids=("KXNBATOTAL-26AUG03PORCHA-230",),
+            parameters={
+                **total.parameters, "claims": [{"token": 0, "kind": "over", "line": 229.5}]
+            },
+        )
+        closed = replace(
+            by_id["polymarket:tot"], status="closed", accepting_orders=False, **closed_changes
+        )
+        grown = replace(
+            bundle,
+            markets=tuple(
+                closed if market.target_id == closed.target_id else market
+                for market in bundle.markets
+            ) + (added,),
+        )
+        _analysis, report, events, markets = self._report(
+            grown, run=(R2, G2), exclusions={closed.target_id: ["not_open_for_orders"]}
+        )
+        _publish_run(self.objects, report, catalog_rows=(events, markets))
+        index = self.build()
+        self.assertEqual(index["failures"], [])
+        outcomes = TargeterIndex(self.root / "index").outcomes(bundle.bundle_id)
+        return closed, {market["market_id"]: market for market in outcomes["markets"]}
+
+    def test_a_closed_market_keeps_its_mask_when_the_ladder_grows(self):
+        closed, markets = self._ladder_grows_after_a_total_closes()
+        self.assertEqual(
+            {market_id: market["mask_status"] for market_id, market in markets.items()},
+            dict.fromkeys(markets, "MASKED"),
+        )
+        # Both venues' over 211.5 is one claim in the grown space too.
+        over = {ref["claim_key"]: ref["claim_id"] for ref in markets[closed.target_id]["claims"]}
+        (kalshi,) = markets["kalshi:KXNBATOTAL-26AUG03PORCHA-212"]["claims"]
+        self.assertEqual(over["claim=0"], kalshi["claim_id"])
+
+    def test_a_closed_market_whose_line_moved_is_still_a_conflict(self):
+        closed, markets = self._ladder_grows_after_a_total_closes(
+            parameters={
+                "claims": [
+                    {"token": 0, "kind": "over", "line": 229.5},
+                    {"token": 1, "kind": "under", "line": 229.5},
+                ]
+            }
+        )
+        self.assertEqual(markets[closed.target_id]["mask_status"], "CLAIM_CONFLICT")
+        self.assertEqual(markets[closed.target_id]["reason"], "recorded_claim_mismatch")
 
 
 if __name__ == "__main__":
