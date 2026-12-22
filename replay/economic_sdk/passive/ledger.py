@@ -16,8 +16,7 @@ def asset_id(asset):
     return None if asset is None else (asset.kind.value, asset.chain, asset.token)
 
 
-def assess(engine, experiment, order, path, qty, time):
-    econ = order.leg.economics
+def assess(engine, experiment, order, econ, path, qty, time):
     fee = dict(assessment=None, evidence="unknown", assumptions=[], charges=[],
                quote_delta=None, position_delta=None, reason="binding")
     if econ is None or engine is None:
@@ -56,13 +55,9 @@ def assess(engine, experiment, order, path, qty, time):
 
 
 @dataclass(slots=True)
-class Leg:
-    market: str
-    book: tuple
-    claim: str
-    wins: tuple[bool, ...]
+class Account:
+    leg: object
     economics: object
-    unit: int
     portfolios: tuple
     close: list = field(default_factory=zeros)
     peak_abs: list = field(default_factory=zeros)
@@ -83,7 +78,7 @@ class Leg:
             self.net_close[i] = None
         else:
             self.net_close[i] += net
-        self.portfolios[i].fill(self.wins, cash, pos, fee["quote_delta"], net, imputed)
+        self.portfolios[i].fill(self.leg.wins, cash, pos, fee["quote_delta"], net, imputed)
 
 
 class Portfolio:
@@ -151,44 +146,41 @@ class Ledger:
         self.keys, self.budget = keys, budget
         self.economics, self.engine, self.experiment = economics, engine, experiment
         self.portfolios = {}
-        self.legs = {}
+        self.accounts = {}
 
-    def bind(self, market, book, claim, mask, unit):
-        identity = market, book, claim
-        if identity not in self.legs:
-            econ = self.economics.get(book)
-            if econ is not None:
-                require(econ.price_scale == 4 and 10**econ.quantity_scale == unit
-                        and econ.payout.asset == econ.quote and econ.payout.amount.value == 1,
-                        "passive economics")
-            group = (asset_id(econ.quote), None) if econ else (None, market)
-            if group not in self.portfolios:
-                self.budget.charge(8192 + 3 * 5 * 64 * len(self.keys))
-                self.portfolios[group] = tuple(Portfolio(self.keys) for _ in PATHS)
-            self.budget.charge(4096 + 16 * len(self.keys))
-            self.legs[identity] = Leg(market, book, claim, tuple(k in mask for k in self.keys),
-                                       econ, unit, self.portfolios[group])
-        return self.legs[identity]
+    def open(self, leg):
+        econ = self.economics.get(leg.book)
+        if econ is not None:
+            require(econ.price_scale == 4 and 10**econ.quantity_scale == leg.unit
+                    and econ.payout.asset == econ.quote and econ.payout.amount.value == 1,
+                    "passive economics")
+        group = (asset_id(econ.quote), None) if econ else (None, leg.market)
+        if group not in self.portfolios:
+            self.budget.charge(8192 + 3 * 5 * 64 * len(self.keys))
+            self.portfolios[group] = tuple(Portfolio(self.keys) for _ in PATHS)
+        self.accounts[leg] = Account(leg, econ, self.portfolios[group])
 
     def fill(self, order, quantities, now, imputed):
+        account = self.accounts[order.leg]
         fees = [None] * 3
         for i, qty in enumerate(quantities):
             if not qty:
                 continue
-            fee = fees[i] = assess(self.engine, self.experiment, order, i, qty, now)
+            fee = fees[i] = assess(self.engine, self.experiment, order, account.economics, i, qty, now)
             order.indices[i] += 1
             pos = order.sign * qty * (SCALE // order.leg.unit)
             cash = -order.command.price * pos // UNIT
-            order.leg.portfolios[i].reserve(order, -qty)
-            order.leg.fill(i, now, pos, cash, fee, imputed)
+            account.portfolios[i].reserve(order, -qty)
+            account.fill(i, now, pos, cash, fee, imputed)
         return fees
 
     def finish(self, now, emit):
-        for (market, book, claim), leg in sorted(self.legs.items()):
+        for account in sorted(self.accounts.values(), key=lambda a: a.leg.identity):
             for i in range(3):
-                leg.advance(i, now)
-            emit("inventory", market=market, book=book, claim=claim, close=leg.close,
-                 peak_abs=leg.peak_abs, integral=leg.integral, net_close=leg.net_close)
+                account.advance(i, now)
+            market, book, claim = account.leg.identity
+            emit("inventory", market=market, book=book, claim=claim, close=account.close,
+                 peak_abs=account.peak_abs, integral=account.integral, net_close=account.net_close)
         for (asset, market), paths in sorted(self.portfolios.items(), key=lambda item: item[0][0] or ("", item[0][1])):
             summaries = [p.summary() for p in paths]
             emit("portfolio", asset=asset, market=market,

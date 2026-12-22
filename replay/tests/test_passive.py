@@ -6,8 +6,9 @@ import unittest
 from unittest.mock import patch
 
 from replay.economic_sdk.bounds import StateBudget
-from replay.economic_sdk.passive import Cancel, PassiveSimulator, Place
-from replay.economic_sdk.passive.flow import MS, SECOND, WINDOW
+from replay.economic_sdk.passive import Cancel, PassiveEngine, PassiveSimulator, Place
+from replay.economic_sdk.passive.flow import MS, PATHS, SECOND, WINDOW
+from replay.economic_sdk.passive.path import Path
 from replay.economic_sdk.retention import required
 from replay.fees import FeeEngine, Resolver
 from replay.fees.artifacts import source_from_bytes
@@ -107,21 +108,24 @@ class Tape:
             rules.append({**rule, "from_ns": str(5 * MS), "bands": [["0", "10000", "100"]]})
         policy = dict(version=1, markets=[self.name], latency=dict(kalshi=latency, polymarket=latency),
                       rules=rules)
-        engine, econ = fees(self.books, fee) if fee else (None, {})
         self.rows = []
-        self.run = PassiveSimulator(prepared, policy, commands, self.rows.append, source_sha256="b"*64,
-                                    engine=engine, economics=econ, budget=budget)
+        self.run = self.build(prepared, policy, commands, fee, budget)
         self.seq = self.risk = 0
         self.send("initial", initial)
         self.pin = initial["pins"][0]
         self.cut(0, window=True)
         self.anchor(0, {} if bids is None else bids, {4400: 1000} if asks is None else asks)
 
+    def build(self, prepared, policy, commands, fee, budget):
+        engine, econ = fees(self.books, fee) if fee else (None, {})
+        return PassiveSimulator(prepared, policy, commands, self.rows.append, source_sha256="b"*64,
+                                engine=engine, economics=econ, budget=budget)
+
     def send(self, kind, body):
         record = {**self.template, "sequence": str(self.seq), "kind": kind, "body": body}
         self.run(self.decoder.apply(fields(record)))
         self.seq += 1
-        for order in self.run.active.values():
+        for order in getattr(self.run, "active", {}).values():
             p, n, o = order.queue.filled
             assert 0 <= p <= n <= o <= order.command.qty
             p, n, o = order.queue.ahead
@@ -195,6 +199,96 @@ class Tape:
 
     def fills(self):
         return [list(map(int, f["cumulative"])) for f in self.bodies("fill")]
+
+
+class Shared(Tape):
+    """The same tape on a PassiveEngine. ``commands`` builds the strategies from the run."""
+
+    def build(self, prepared, policy, commands, fee, budget):
+        run = PassiveEngine(prepared, policy["markets"], policy["rules"], commit=self.commit, budget=budget)
+        self.quoters = commands(run)
+        return run
+
+    def commit(self, now, names):
+        for quoter in self.quoters:
+            quoter.commit(now, names)
+
+    def finish(self):
+        self.send("terminal", dict(cuts=str(self.seq-1), risk_cuts=str(self.risk),
+                                   books_sha256=books_sha256(self.decoder.books)))
+
+
+def lags(place, cancel):
+    return {v: dict(place_ns=str(place), cancel_ns=str(cancel)) for v in ("kalshi", "polymarket")}
+
+
+class Quoter:
+    """Joins both displayed bids. Fills change what it does next, so paths diverge."""
+
+    def __init__(self, run, label, variant, place, cancel, size, pause):
+        self.run, self.size, self.pause = run, size, pause
+        self.path = run.path(label, variant, lags(place, cancel), self.listen)
+        self.log, self.working, self.wait = [], {}, 0
+
+    def commit(self, now, names):
+        market = self.run.markets[names[0]]
+        for book in market.pair.keys:
+            best = market.top(book)[0]
+            if market.usable and best and book not in self.working and now >= self.wait:
+                expiry = now + 2*SECOND if self.size % 2 else None
+                self.working[book] = self.path.place(book, "BUY", best, self.size, expiry), False
+
+    def listen(self, event):
+        self.log.append(event)
+        book = event.order.book
+        identifier, sent = self.working[book]
+        assert identifier == event.order.id
+        if event.kind == "fill" and event.remaining:
+            if not sent:
+                self.path.cancel(identifier)
+                self.working[book] = identifier, True
+            self.wait = event.time + self.pause * event.qty
+        elif event.kind != "rest":
+            del self.working[book]
+            self.run.timer(event.time + self.pause, 0, self.commit, event.time + self.pause, [book[0]])
+
+    def result(self):
+        return self.log, dict(self.path.coverage), self.path.incomplete
+
+
+def wander(h, rng, steps):
+    """Random adds, cancels, linked and split prints, on both sides, with short and long breaks."""
+    bids, asks = {4000: 900, 3900: 700}, {4400: 900, 4500: 500}
+    h.anchor(1, bids, asks)
+    t = SECOND
+    for _ in range(steps):
+        t += rng.choice((MS, 40*MS, 150*MS, 400*MS))
+        if t > END - 14*SECOND:
+            break
+        ask = rng.random() < .5
+        levels = asks if ask else bids
+        price = rng.choice((4400, 4500) if ask else (4000, 3900))
+        size, roll = levels.get(price, 0), rng.random()
+        if roll < .04:
+            h.gap(t)
+            t += rng.choice((SECOND, 11*SECOND)) if roll < .01 else 300*MS
+            if roll > .02:
+                bids.pop(4000, None)  # An adverse recovery for anyone who joined it.
+                bids[3900] = 700
+            h.anchor(t, bids, asks)
+        elif roll < .4 or size < 2:
+            levels[price] = size + rng.randint(1, 600)
+            h.level(t, levels[price], price, ask=ask, clock=t)
+        else:
+            drop = rng.randint(1, size)
+            levels[price] = size - drop or 1
+            if roll > .55 and size - drop:
+                gap = rng.choice((0, 1, 30*MS, WINDOW+1))
+                h.trade(t, rng.randint(1, drop), price, "bid" if ask else "ask", clock=t)
+                h.level(t+gap, levels[price], price, ask=ask, clock=t)
+                t += gap
+            elif size != levels[price]:
+                h.level(t, levels[price], price, ask=ask, clock=t)
 
 
 class PassiveTests(unittest.TestCase):
@@ -288,6 +382,23 @@ class PassiveTests(unittest.TestCase):
             self.assertEqual(h.fills(), [[200]*3])
             self.assertEqual([r["possible"] for r in h.bodies("incident") if r["reason"] == "race"],
                              [["300"]*3])
+
+    def test_f2_bounded_gap_counts_only_what_could_reach_us(self):
+        # One contract raced or left unlinked behind 100,000 cannot have been ours.
+        for race in (True, False):
+            for ahead, missed in [(10**7, 0), (60, 40), (0, 100)]:
+                h = Tape([bid(500), Cancel(3, 2, 1)] if race else [bid(500, expiry=SECOND)], bids={4000: ahead})
+                h.level(1, ahead+1000)
+                h.trade(2, 100)
+                if race:
+                    h.level(4, ahead+900)
+                h.finish()
+                self.assertFalse(h.fills())
+                self.assertEqual([r["possible"] for r in h.bodies("incident")
+                                  if r["reason"] == ("race" if race else "unlinked")],
+                                 [[str(missed)]*3] if missed else [])
+                self.assertEqual(h.bodies("portfolio")[0]["incomplete"], [False]*3)
+                self.assertEqual(h.bodies("coverage")[0]["missed"], [str(missed)]*3)
 
     def test_g_cancel_replace_expire_and_cross(self):
         h = Tape([bid(300), Cancel(3*MS, 2, 1), bid(300, id=3, at=5*MS, expiry=9*MS)],
@@ -557,3 +668,120 @@ class PassiveTests(unittest.TestCase):
                 self.assertEqual((s["prints"], s["linked"], s["drops"], s["cancel_proxy"]),
                                  (volume, volume, removed, removed-volume))
             h.finish()
+
+
+class PathTests(unittest.TestCase):
+    def test_shared_paths_equal_each_alone_and_repeat(self):
+        rng = Random(17)
+        settings = [(f"p{i}", variant, place, cancel, size, pause) for i, (variant, place, cancel, size, pause)
+                    in enumerate((v, p, c, q, w) for v in PATHS for p, c, q, w in (
+                        (0, 0, 300, MS), (100*MS, 250*MS, 401, SECOND), (MS, 0, 90, 0)))]
+
+        def run(chosen, seed):
+            h = Shared(lambda run: [Quoter(run, *s) for s in chosen], bids={})
+            wander(h, Random(seed), 150)
+            h.finish()
+            return [q.result() for q in h.quoters]
+        kinds, missed, results = set(), 0, []
+        for _ in range(12):
+            seed = rng.randrange(10**6)
+            together = run(settings, seed)
+            self.assertEqual(together, run(settings, seed))
+            self.assertEqual(together, [run([s], seed)[0] for s in settings])
+            self.assertEqual(together, run(settings[::-1], seed)[::-1])
+            for log, coverage, _ in together:
+                kinds.update(e.mode or e.kind for e in log)
+                missed += sum(c["missed"][0] for c in coverage.values())
+            results.extend(str(log) for log, *_ in together)
+        self.assertLessEqual({"rest", "cancel", "expire", "censor", "at", "through", "imputed"}, kinds)
+        self.assertTrue(missed)
+        self.assertGreater(len(set(results)), 60)  # They really do diverge.
+
+    def test_single_variant_paths_match_the_frozen_triple(self):
+        commands = [bid(400, at=k*4*SECOND+SECOND//2, id=k+1, expiry=(k+1)*4*SECOND) for k in range(9)]
+        for seed in range(20):
+            frozen = Tape(commands)
+            wander(frozen, Random(seed), 150)
+            frozen.finish()
+            logs = [[] for _ in PATHS]
+
+            def quoters(run):
+                for name, log in zip(PATHS, logs):
+                    path = run.path(name, name, lags(0, 0), log.append)
+                    for c in commands:
+                        run.timer(c.time, 0, path.place, c.book, c.side, c.price, c.qty, c.expiry_ns)
+                return ()
+            h = Shared(quoters)
+            wander(h, Random(seed), 150)
+            h.finish()
+            fills = [(r["t_ns"], r["body"]) for r in frozen.rows if r["kind"] == "fill"]
+            coverage, = frozen.bodies("coverage")
+            for i, log in enumerate(logs):
+                self.assertEqual([(str(e.time), str(e.order.id), str(e.qty), e.mode) for e in log if e.kind == "fill"],
+                                 [(t, f["id"], f["qty"][i], f["mode"]) for t, f in fills if f["qty"][i] != "0"])
+                stats = h.run.paths[PATHS[i]].coverage[h.name]
+                for name in ("filled", "imputed", "missed", "flagged_orders", "flagged_qty"):
+                    self.assertEqual(str(stats[name][0]), coverage[name][i])
+
+    def test_same_time_phases_and_zero_lag(self):
+        seen = []
+
+        def quoters(run):
+            def listen(event):
+                seen.append((event.kind, event.order.id, event.qty, event.mid, event.trade, event.drop))
+                if event.kind == "fill":
+                    path.cancel(event.order.id)  # Waits for the decision phase, so the next slice fills.
+            path = run.path("x", "neutral", lags(0, 0), listen)
+            run.timer(3, 1, seen.append, "late")
+            run.timer(3, 0, lambda: seen.append(path.place(YES, "BUY", 4000, 200)))
+            run.timer(3, 0, seen.append, "early")
+            run.timer(END, 0, seen.append, "never")
+            return ()
+        h = Shared(quoters)
+        h.commit = None
+        h.run.commit = lambda now, names: seen.append((now, names)) if now else None
+        h.level(3, 200)
+        h.level(4, 300)
+        for _ in range(2):
+            h.trade(5, 250 if len(seen) < 9 else 10, clock=5)
+            h.level(5, 50 if h.decoder.books[YES].best_bid()[1] == 300 else 40, clock=5)
+        h.finish()
+        self.assertEqual(seen[:5], [1, ("rest", 1, 200, None, None, None), "early", "late", (3, [h.name])])
+        self.assertEqual([x[:4] for x in seen[6:]], [("fill", 1, 50, 8400), ("fill", 1, 10, 8400),
+                                                   ("cancel", 1, 140, None), (5, [h.name])])
+
+    def test_public_views_and_command_checks(self):
+        for pm in (False, True):
+            h = Shared(lambda run: [run.path("x", "neutral", lags(0, 0), None)] and (), pm=pm,
+                       bids={4000: 7, 3900: 8}, asks={4400: 9, 4500: 6})
+            market, (yes, no) = h.run.markets[h.name], h.books
+            self.assertEqual((market.top(yes), market.top(no)), ((4000, 4400), (5600, 6000)))
+            self.assertEqual(market.ladder(yes, "ask"), [(4400, 9), (4500, 6)])
+            self.assertEqual(market.ladder(no, "bid", 1), [(5600, 9)])
+            self.assertEqual(market.ladder(no, "ask"), [(6000, 7), (6100, 8)])
+            h.level(5, 0, 4000)
+            self.assertEqual(market.ladder(yes, "bid", 5), [(3900, 8)])
+            self.assertEqual(h.run.updated[h.venue], 5)
+            h.gap(6)
+            self.assertEqual((market.usable, h.run.updated[h.venue]), (False, 5))
+            path = h.run.paths["x"]
+            for bad in (lambda: path.cancel(1), lambda: path.place(yes, "BUY", 0, 1),
+                        lambda: h.run.path("y", "neutral", lags(0, 0), None), lambda: h.run.timer(1, 0, print)):
+                with self.assertRaises(ProtocolError):
+                    bad()
+
+    def test_public_events_touch_only_paths_they_can_reach(self):
+        def quoters(run):
+            for i in range(60):
+                path = run.path(str(i), PATHS[i % 3], lags(0, 0), None)
+                run.timer(1, 0, path.place, YES, "BUY", 4000 if i == 7 else 3900, 300)
+            return ()
+        h = Shared(quoters, bids={4000: 100, 3900: 100})
+        h.level(2, 500)
+        touched = []
+        service = Path.service
+        with patch.object(Path, "service", lambda path, *a: (touched.append(path.label), service(path, *a))):
+            h.hit(3, 200, 300)
+        self.assertEqual(touched, ["7"])
+        self.assertEqual({k for k, p in h.run.paths.items() if p.coverage}, {"7"})
+        h.finish()

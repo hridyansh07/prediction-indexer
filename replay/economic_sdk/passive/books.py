@@ -1,5 +1,7 @@
 """Detach native ladders and stage a whole Risk cut before releasing evidence."""
 
+from heapq import nlargest, nsmallest
+
 from replay.economic_sdk.levels import LEVEL, _Mirror
 from replay.streams.protocol import require
 
@@ -60,6 +62,23 @@ class Pair:
         if self.pm or side == 0:
             return self.books[0].sides[side].get(price, 0)
         return self.books[1].sides[0].get(UNIT - price, 0)
+
+    def native_top(self, token):
+        """(best bid, best ask) prices of one native book, None where absent."""
+        bid, ask = self.top
+        if token:
+            bid, ask = (None if p is None else UNIT - p for p in (ask, bid))
+        return bid, ask
+
+    def ladder(self, token, ask, count=None):
+        """Best-first (price, quantity) copies. Kalshi asks are the other book's bids."""
+        if self.pm or not ask:
+            levels = self.books[token].sides[ask].items()
+        else:
+            levels = ((UNIT - p, q) for p, q in self.books[1 - token].sides[0].items())
+        if count is None:
+            return sorted(levels, reverse=not ask)
+        return (nsmallest if ask else nlargest)(count, levels)
 
     def mid(self):
         bid, ask = self.top

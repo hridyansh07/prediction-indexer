@@ -423,15 +423,23 @@ size as a possible unobserved fill in `[0, remaining]`, including orders in
 flight through the break. Report §3 imputations separately, including their
 quantity and normal floors with and without imputed cash, fees and payouts
 on the same tape. Short resolved breaks alone do not invalidate the modeled
-path. Flag a split cancel
-race or unlinked eligible print likewise (upper size limited by its volume).
-These ranges overlap, are not additional fills and must never be summed as
-independent trades. From such an incident with possible exposure, label the
+path. These ranges overlap, are not additional fills and must never be summed
+as independent trades. A break over 10 s, missing recovery, departure, identity
+or grid change, or end-of-event censor with possible exposure labels the
 portfolio path incomplete through settlement: keep conditional ledgers and
 stress on modeled fills, but the unconditional risk and realized P&L are
 unknown. Recovery restores the ability to model fresh orders, not knowledge
 of inventory. Report bad duration even with no orders. Censoring at replay
 end is unresolved beyond the experiment, not an assumed successful cancel.
+
+**Bounded gaps do not make a path unknown (A16).** A split cancel race or an
+unlinked eligible print has a known maximum size. Per variant, possible is
+`min(remaining, max(0, size − ahead))` at price and `min(remaining, size)`
+through, using the order's current ahead and remaining (as of its end if
+finished). Add it to coverage `missed`, never to fills, queues or balances.
+Record the incident with these numbers, or no row when all are zero. Each event
+is assessed alone, so several gaps on one order can over- or understate their
+joint effect. `missed` is a screen for that order, not a proven cumulative bound.
 
 **Voids.** Follow [outcome masks §3.5](../OUTCOME_MASKS_V1.md#35-void-and-cancellation).
 Report `UNSUPPORTED_SHAPE` with `VOID_UNSUPPORTED` for known void/canceled
@@ -509,7 +517,7 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
 | `incident` | `{market,id,reason,from_ns,until_ns,possible}` | Health interval emitted at close, or point diagnostic on discovery. ID nullable for market-wide incidents; `possible` T(upper size) per affected order, null if inapplicable. Include an order incident at onset, not just at recovery. |
 | `inventory` | `{market,book,claim,close,peak_abs,integral,net_close}` | Per admitted book and original effective claim at end, including departures. T(signed), net nullable. |
 | `portfolio` | `{asset,market,cash,net_cash,worst,key,net_worst,without_imputed,net_without_imputed,max_loss,net_max_loss,max_stress,incomplete}` | At end per ledger; market null unless unbound. Triples, including first minimizing gross key and both floors excluding imputation; net nullable. |
-| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,filled,imputed,flagged_orders,flagged_qty,marks}` | Per selected market at end. Native atoms (§4); skipped and ambiguous are counts. Fills, imputed subset, flagged orders and flagged filled sizes are triples. Marks sorted by horizon. |
+| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,filled,imputed,missed,flagged_orders,flagged_qty,marks}` | Per selected market at end. Native atoms (§4); skipped and ambiguous are counts. Fills, imputed subset, missed (§7), flagged orders and flagged filled sizes are triples. Marks sorted by horizon. |
 
 `fee` for positive quantity is `{assessment,evidence,assumptions,charges,
 quote_delta,position_delta,reason}`. Assessment is nullable identity hash,
@@ -559,6 +567,24 @@ selected delta visits, ~1.30 million drops and ~14.5 thousand initialized
 prints before Risk filters. No measured runtime yet; benchmark
 elapsed time, peak charged bytes, peak RSS and output bytes against a profile-only
 pass on identical pins, and separately stress bursty flow and long quiet tails.
+
+**Shared paths (A17).** `PassiveEngine` owns one mirror and linker per market
+and serves any number of `Path`s. Each has one variant and its own latency,
+slots, orders, queues, print credit, `coverage` and `incomplete`. It has no
+rows, marks or fee ledger; the strategy accounts from events. The frozen
+P/N/O tape is one three-variant path on the same engine.
+
+* `path(label, variant, latency, listen)` registers before the first cut.
+  `place` and `cancel` return an ID and take effect in this time's decision
+  phase, so a callback cannot disturb the evidence being served. Cancel once,
+  after `rest`; canceling a finished order is a no-op. `listen` gets `rest`,
+  `reject`, `cancel`, `expire`, `censor` and `fill` (`at|through|imputed`).
+* After §2 step 3, `timer(at, rank, callback)` runs by rank, then
+  `commit(now, names)` once per time with a book, binding, health or rule
+  change. Commands queued by a callback are decided before the next callback.
+* Markets expose `usable`, `top` and `ladder` in native terms; `updated` holds
+  each venue's last accepted book update. Commands are uncapped; each order is
+  charged to StateBudget until W after it stops resting.
 
 ## 9. What the capture establishes
 
@@ -677,7 +703,7 @@ Stress flags do not suppress these deliberately large toy orders.
 | D. Partial cap | Native atoms: size 4 behind 8, add 2, drop 7. Before maturity ahead all 8. Credit `[0,5,7]` then cap at 3. Add 4 and `T(4)`. | Ahead `[3,3,1]` at maturity, fills all 0 then `[1,1,3]`. |
 | D2. Mixed drop | Native atoms: size 4 behind 8, add 2, drop 8. Link 3: ahead all 5. R = 5; credit `[0,2,5]`, cap at 2. Add 4 and `T(4)`. | All 0 through maturity, ahead `[2,2,0]`, then `[2,2,4]` filled. |
 | E. Either order, one residual | Size 5 behind 2; add 8. Drop 8 and two prints 2 and 3 at that key within W. Run drop first and drop last. Slices 2,3 pay 2 outside then 3 inside. Residual 3 matures with ahead zero. | First slice all 0, second all 3 only on confirmation, then unchanged. Reversing receipts changes times, not totals here. Duplicate disposition adds zero. |
-| F. Latency and cancel | Times in ms. Decide 0, arrive 10 at an empty bid, add 8 at 11. Cancel requested 12, due 20. Print/drop 13/14 size 2. Next pair 19/20 size 3. Order size 5. | All 0 at 13, all 2 at 14 while cancel pending. Cancel wins tie at 20, all 2 final; race upper all 3. Expiry 20 instead gives the same result. |
+| F. Latency and cancel | Times in ms. Decide 0, arrive 10 at an empty bid, add 8 at 11. Cancel requested 12, due 20. Print/drop 13/14 size 2. Next pair 19/20 size 3. Order size 5. | All 0 at 13, all 2 at 14 while cancel pending. Cancel wins tie at 20, all 2 final; race `missed` all 3, path still complete. Expiry 20 instead gives the same result. |
 | G. Cancel then place | Both lags 2 ms. Size 3 arrives at 2 on empty level; add 5. Cancel requested 3, due 5. Place again at 5, arrive 7. `T(2)` at 4, `T(1)` at 6, `T(2)` at 8. Expire at 9. | Old all 2, canceled; no service at 6. New ahead all 2 at 7, expires all 0. Marketable arrival rejects all 0. |
 | H. Native sides | Kalshi BUY NO .60 size 3 at empty level, add 4 NO. YES bid-aggressor `T(2)` at .40. Separately PM BUY A .40 size 3, add 4 mirrored shares. BUY B `T(2)` at .60 with both reflected updates. | Kalshi all 2 NO at .60, PM all 2 A at .40, not 4. Repeating with wrong aggressor and same drops gives all 0; a lone PM mirror child breaks health, all 0. |
 | I. Missing evidence | Size 4 at empty bid, add 6. Drop 2 alone, then a print 2 more than W later, no new decrement. In a fresh run split a pair by exactly W, then W+1 ns, then by a join. | Lone drop and late print all 0; exact W all 2; W+1 all 0; join between receipts all 0. No later correction. |

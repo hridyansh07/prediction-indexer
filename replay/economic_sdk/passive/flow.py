@@ -1,4 +1,4 @@
-"""Single-spend print/decrease linkage and three coupled queues, in native atoms."""
+"""Single-spend print/decrease linkage and per-path queues, in native atoms."""
 
 from collections import deque
 from dataclasses import dataclass, field
@@ -18,23 +18,37 @@ def zeros():
 
 @dataclass(slots=True)
 class Queue:
+    """One order under each assumption its path runs, as indices into PATHS."""
+
     size: int
-    ahead: list[int]
-    filled: list[int] = field(default_factory=zeros)
+    variants: tuple[int, ...]
+    ahead: list[int] = field(init=False)
+    filled: list[int] = field(init=False)
+
+    def __post_init__(self):
+        self.ahead = [0] * len(self.variants)
+        self.filled = [0] * len(self.variants)
+
+    def remaining(self):
+        return [self.size - f for f in self.filled]
 
     def mature(self, depth, drop, residual):
-        p, n, o = self.ahead
         cap = depth - drop  # The linked part has already consumed its own print budget.
-        self.ahead = [min(p, cap), min(n - residual * min(n, depth) // depth, cap),
-                      min(max(0, o - residual), cap)]
+        for i, variant in enumerate(self.variants):
+            ahead = self.ahead[i]
+            credit = (0, residual * min(ahead, depth) // depth, residual)[variant]
+            self.ahead[i] = min(max(0, ahead - credit), cap)
+
+    def reach(self, volume, through):
+        """How much of this volume would fill each variant now."""
+        return [min(left, volume if through else max(0, volume - ahead))
+                for left, ahead in zip(self.remaining(), self.ahead)]
 
     def serve(self, volume, through):
-        increments = zeros()
-        for i, ahead in enumerate(self.ahead):
-            outside = 0 if through else min(volume, ahead)
-            self.ahead[i] = 0 if through else ahead - outside
-            increments[i] = min(self.size - self.filled[i], volume - outside)
-            self.filled[i] += increments[i]
+        increments = self.reach(volume, through)
+        for i, inc in enumerate(increments):
+            self.ahead[i] = 0 if through else max(0, self.ahead[i] - volume)
+            self.filled[i] += inc
         return increments
 
 
@@ -44,9 +58,9 @@ class Piece:
     qty: int
     depth: int | None  # None for a print, pre-operation depth for a drop.
     mid: int | None
-    order: object  # Only the order present at first sight can receive the slice.
+    step: int  # Only orders resting before this market step can receive the slice.
     remaining: int = field(init=False)
-    credited: list[int] = field(default_factory=zeros)
+    credited: dict | None = None  # Path -> quantity this print gave it, per variant.
 
     def __post_init__(self):
         self.remaining = self.qty
@@ -55,11 +69,10 @@ class Piece:
 class Linker:
     """One market. The owner runs deadlines after all cuts at the same time."""
 
-    def __init__(self, stats, schedule, service, uncertain):
+    def __init__(self, stats, schedule, market):
         self.stats = stats
         self.schedule = schedule
-        self.service = service
-        self.uncertain = uncertain
+        self.market = market
         self.pending = {}
         self.signatures = {}
         self.flow = [0, 0]
@@ -79,7 +92,7 @@ class Linker:
         if ns is None or side is None:
             if trade:
                 self.stats["unmatched"] += piece.qty
-                self.uncertain(piece, "unlinked", piece.qty)
+                self.market.unlinked(side, price, piece, piece.qty)
             else:
                 self.stats["unclocked"] += piece.qty
             return
@@ -106,12 +119,8 @@ class Linker:
             self.stats["linked"] += size
             self.flow[side] += size
             self.schedule(now + 60 * SECOND, self._age, self.flow, side, size)
-            if first.order is not None:
-                if first.order is piece.order:
-                    print_, drop = (piece, first) if trade else (first, piece)
-                    self.service(first.order, price, first.mid, print_, drop, size)
-                else:
-                    self.uncertain(first, "race", size)
+            print_, drop = (piece, first) if trade else (first, piece)
+            self.market.linked(side, price, first, print_, drop, size)
             if not first.remaining:
                 self._pop(self.pending, key)
         if piece.remaining:
@@ -139,12 +148,10 @@ class Linker:
         self._pop(self.pending, key)
         if piece.depth is None:
             self.stats["unmatched"] += piece.remaining
-            self.uncertain(piece, "unlinked", piece.remaining)
+            self.market.unlinked(*key[:2], piece, piece.remaining)
         else:
             self.stats["cancel_proxy"] += piece.remaining
-            order = piece.order
-            if order is not None and order.live and order.price == key[1]:
-                order.queue.mature(piece.depth, piece.qty, piece.remaining)
+            self.market.mature(*key[:2], piece)
 
     def reconcile(self):
         s = self.stats
