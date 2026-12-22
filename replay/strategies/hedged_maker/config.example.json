@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "snapshot_directory": "/research/context",
+  "snapshot_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "protocol_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "fees": {
+    "reference_ns": "0",
+    "sources": {
+      "kalshi": [
+        {
+          "url": "https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "byte_length": "0",
+          "retrieved_at": "0"
+        }
+      ],
+      "polymarket": [
+        {
+          "url": "https://docs.polymarket.com/trading/fees",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "byte_length": "0",
+          "retrieved_at": "0"
+        }
+      ]
+    }
+  },
+  "orders": {
+    "source": "assumed",
+    "bands": {
+      "kalshi": [["0", "10000", "100"]],
+      "polymarket": [["0", "10000", "100"]]
+    },
+    "market_bands": {},
+    "fractional_series": []
+  }
+}
