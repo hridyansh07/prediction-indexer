@@ -12,6 +12,7 @@ import traceback
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 from urllib.request import ProxyHandler, build_opener
 
@@ -125,55 +126,17 @@ class Pipeline:
 
     def run(self, bundle_id):
         """Return (state, bench_exit, receipt_sha256, excluded_groups); raise StageError on a failed stage."""
-        from replay.jobs.contracts import parse_request
         work = Path(self.spec["work_root"]) / bundle_id
         shutil.rmtree(work, ignore_errors=True)   # a crashed earlier attempt
         work.mkdir(parents=True)
         leases = ExitStack()
         self.cache_diagnostics = None
         try:
-            job_id = _job_id(bundle_id)
-            request = _stage("request", parse_request, json.dumps({
-                "replay_request_version": 1, "bundle_id": bundle_id, "probe_markets": None, "interval": None,
-                "strategy": {"name": "bundle_coverage", "config": {}}, "limits": "small"}).encode(), self.config)
-            resolved = _stage("resolve", self.history.resolve, job_id, request, self.config)
-            store = OverlayStore(self.canonical, VerifyingSink())
-            for name in ("work", "derivatives", "job"):
-                (work / name).mkdir()
-            cache_options = {}
-            if self.derivative_cache is not None:
-                lease = _stage("materialize", leases.enter_context, self.derivative_cache.lease())
-                cache_options["derivative_cache"] = lease
-                self.cache_diagnostics = lease.diagnostics
-            ready = _stage("materialize", self.ensure_bundle, bundle_id, resolved.window_interval, store=store,
-                           work_root=work / "work", derivatives_root=work / "derivatives",
-                           materializer=Path(self.spec["materializer"]),
-                           window_seconds=self.config.canonical_window_seconds, **cache_options)
-            if not hasattr(ready, "pins"):
-                raise StageError("materialize", RuntimeError(f"bundle not ready: {ready}"))
-            snapshot = self._prepare(work, request, resolved, ready)
-            context = work / "job" / "context"
-            game_path, game_state = None, None
-            if self.spec["game_state"]["prepare"]:
-                _stage("game_state", self.prepare_game_state, context, work / "game_state", store=self.game_store)
-                game_path = work / "game_state" / "game_state.json"
-                document = json.loads(game_path.read_bytes())
-                game_state = {"state": document["state"], "reason": document["reason"]}
-            catalog, fees, valuation = _stage("fees", fee_inputs, snapshot, self.spec["fees"], work / "fees")
-            groups = [dict(g, config=substitute(g["config"], {"@corpus:fees": fees, "@corpus:valuation": valuation}))
-                      for g in self.spec["groups"]]
-            tokens = {"{context}": str(context),
-                      "{snapshot_sha256}": json.loads((context / "receipt.json").read_bytes())["snapshot_sha256"],
-                      "{fees}": str(Path(catalog).parent), "{catalog_identity}": Path(catalog).name}
-            if game_path is not None:
-                tokens["{game_state}"] = str(game_path)
-                tokens["{game_state_sha256}"] = hashlib.sha256(game_path.read_bytes()).hexdigest()
-
-            def resolve(config):
-                text = json.dumps(config)
-                for token, value in tokens.items():
-                    text = text.replace(token, value)
-                return json.loads(text)
+            event = self.prepare_event(bundle_id, work, leases)
+            job_id, request, ready, snapshot, context = (event.job_id, event.request, event.ready, event.snapshot,
+                                                         event.context)
+            game_path, game_state, catalog, resolve = event.game_path, event.game_state, event.catalog, event.resolve
+            groups = [dict(g, config=substitute(g["config"], event.blocks)) for g in self.spec["groups"]]
             groups, excluded = _stage("preflight", preflight_groups, groups, resolve)
             if not groups:
                 raise StageError("preflight", RuntimeError(f"every group refused: {excluded}"))
@@ -218,6 +181,53 @@ class Pipeline:
             finally:
                 shutil.rmtree(work, ignore_errors=True)
 
+    def prepare_event(self, bundle_id, work, leases):
+        """Everything a replay of this bundle needs, from canonical windows to fees, under `work`."""
+        from replay.jobs.contracts import parse_request
+        job_id = _job_id(bundle_id)
+        request = _stage("request", parse_request, json.dumps({
+            "replay_request_version": 1, "bundle_id": bundle_id, "probe_markets": None, "interval": None,
+            "strategy": {"name": "bundle_coverage", "config": {}}, "limits": "small"}).encode(), self.config)
+        resolved = _stage("resolve", self.history.resolve, job_id, request, self.config)
+        store = OverlayStore(self.canonical, VerifyingSink())
+        for name in ("work", "derivatives", "job"):
+            (work / name).mkdir()
+        cache_options = {}
+        if self.derivative_cache is not None:
+            lease = _stage("materialize", leases.enter_context, self.derivative_cache.lease())
+            cache_options["derivative_cache"] = lease
+            self.cache_diagnostics = lease.diagnostics
+        ready = _stage("materialize", self.ensure_bundle, bundle_id, resolved.window_interval, store=store,
+                       work_root=work / "work", derivatives_root=work / "derivatives",
+                       materializer=Path(self.spec["materializer"]),
+                       window_seconds=self.config.canonical_window_seconds, **cache_options)
+        if not hasattr(ready, "pins"):
+            raise StageError("materialize", RuntimeError(f"bundle not ready: {ready}"))
+        snapshot = self._prepare(work, request, resolved, ready)
+        context = work / "job" / "context"
+        game_path, game_state = None, None
+        if self.spec["game_state"]["prepare"]:
+            _stage("game_state", self.prepare_game_state, context, work / "game_state", store=self.game_store)
+            game_path = work / "game_state" / "game_state.json"
+            document = json.loads(game_path.read_bytes())
+            game_state = {"state": document["state"], "reason": document["reason"]}
+        catalog, fees, valuation = _stage("fees", fee_inputs, snapshot, self.spec["fees"], work / "fees")
+        tokens = {"{context}": str(context),
+                  "{snapshot_sha256}": json.loads((context / "receipt.json").read_bytes())["snapshot_sha256"],
+                  "{fees}": str(Path(catalog).parent), "{catalog_identity}": Path(catalog).name}
+        if game_path is not None:
+            tokens["{game_state}"] = str(game_path)
+            tokens["{game_state_sha256}"] = hashlib.sha256(game_path.read_bytes()).hexdigest()
+
+        def resolve(config):
+            text = json.dumps(config)
+            for token, value in tokens.items():
+                text = text.replace(token, value)
+            return json.loads(text)
+        return SimpleNamespace(job_id=job_id, request=request, ready=ready, snapshot=snapshot, context=context,
+                               game_path=game_path, game_state=game_state, catalog=Path(catalog), resolve=resolve,
+                               blocks={"@corpus:fees": fees, "@corpus:valuation": valuation})
+
     def _prepare(self, work, request, resolved, ready):
         """Prepare the context; outcomes must come from Universe.
 
@@ -244,7 +254,8 @@ class Pipeline:
         return [{"host": str(self.derivative_cache.derivatives), "container": DERIVATIVES_MOUNT},
                 {"host": str(work / "derivatives"), "container": PRIVATE_DERIVATIVES_MOUNT}]
 
-    def _run_config(self, job_id, request, ready, snapshot, context, work, revision):
+    def host_run_config(self, job_id, request, ready, snapshot, context, revision):
+        """The supervisor run document with this machine's derivative directories."""
         import replay.jobs.stages as stages
         # The publisher preflight is a Linux binary; the bench container repeats
         # the same validation, so skip it on the host (as the fixture builder does).
@@ -255,6 +266,10 @@ class Pipeline:
                                               image_revision=revision)
         finally:
             stages.validate_supervisor = original
+        return document
+
+    def _run_config(self, job_id, request, ready, snapshot, context, work, revision):
+        document = self.host_run_config(job_id, request, ready, snapshot, context, revision)
         for item in document["transport"]["inputs"]:
             directory = Path(item["directory"]).resolve()
             for mount in self._derivative_mounts(work):

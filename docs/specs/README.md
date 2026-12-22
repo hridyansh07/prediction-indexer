@@ -18,6 +18,7 @@ retained-data acceptance. Outstanding checks are collected in
 | Acquired-book probe exits and conservative shortfalls | [PROBE_EXIT_SOURCE_V1.md](PROBE_EXIT_SOURCE_V1.md) | [economic SDK](../ECONOMIC_STRATEGY_SDK_V1.md) |
 | Optional legacy probes, diagnostics and phase-aware retention | [LEGACY_PROBE_RETENTION_V1.md](LEGACY_PROBE_RETENTION_V1.md) | [economic SDK](../ECONOMIC_STRATEGY_SDK_V1.md) |
 | Prepared game-state overlay | [GAME_STATE_SDK_V1.md](GAME_STATE_SDK_V1.md) | [game state](../../gamestate/README.md), [economic SDK](../ECONOMIC_STRATEGY_SDK_V1.md) |
+| Saved replay streams and per-event packages | [EVENT_FILES_V1.md](EVENT_FILES_V1.md) | [replay pool](../REPLAY_POOL_V1.md) |
 | Totals-direction projection | [UNIVERSE_TOTALS_DIRECTION_V1.md](UNIVERSE_TOTALS_DIRECTION_V1.md) | [Universe](../../universe/README.md) |
 | Offline copy-based migrations | [UNIVERSE_MIGRATIONS_V1.md](UNIVERSE_MIGRATIONS_V1.md) | [Universe schema](../../universe/schema/README.md) |
 

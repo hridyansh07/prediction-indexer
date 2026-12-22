@@ -1,0 +1,38 @@
+{
+  "replay.strategies.bundle_coverage": {
+    "digest": "3a3326cc7bc6c65d13bb247a35a7d1c3b542def3664a66aac6ea5df16cc1f6d0",
+    "version": 1
+  },
+  "replay.strategies.cross_venue_arbitrage": {
+    "digest": "5005d863c3fe2bd3cccee74e6547069b38dde445834986f007fa25a624563c86",
+    "version": 1
+  },
+  "replay.strategies.cross_venue_implication_cover": {
+    "digest": "bce7c649a1140f03956e4b683534de97bdd749a8ab42ab965071e45717a00ad2",
+    "version": 1
+  },
+  "replay.strategies.hedged_maker": {
+    "digest": "b0d8227f9f729c36e1b1f95a3866ec5ac9e99375b7e92850500a400290b76d45",
+    "version": 1
+  },
+  "replay.strategies.market_profile": {
+    "digest": "6663c752065cb8ccf9cf7f21f10d32aaf4efc20272b2443e9f65a4b23e04bff7",
+    "version": 1
+  },
+  "replay.strategies.same_venue_complement": {
+    "digest": "c82ba37fd38e37888e9d2b7ae3c4d690c6bccb6dc772763819df4967b1da663d",
+    "version": 1
+  },
+  "replay.strategies.same_venue_implication_cover": {
+    "digest": "6f427da330388491e529447467cec37d9d4b3ceda7893fa9a25ccf647d4a8be6",
+    "version": 1
+  },
+  "replay.strategies.same_venue_multi_market": {
+    "digest": "ac593f8b4fbf3cd633e689d7e5e64d5f23d00f85bafc820107746bb2eeaed7cf",
+    "version": 1
+  },
+  "replay_semantics": {
+    "digest": "eba2e84ec97e3c389b91bef887e0d677352cd5c3f17bcae34afd3d6befec637a",
+    "version": 2
+  }
+}

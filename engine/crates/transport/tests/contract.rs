@@ -1318,3 +1318,118 @@ fn redis_setup_rejects_maxmemory_below_queue_headroom() {
         let _: () = redis::cmd("DEL").arg(&keys).query(&mut admin).unwrap();
     }
 }
+
+/// The field strings one publisher run delivers, exactly as a stream backend sees them.
+#[derive(Clone, Default)]
+struct RawFields(std::rc::Rc<std::cell::RefCell<Vec<wire::Fields>>>);
+impl StreamSink for RawFields {
+    fn setup(&mut self, _: &[String], _: usize, _: usize) -> replay_transport::Result<()> {
+        Ok(())
+    }
+    fn append(
+        &mut self,
+        _: u64,
+        entries: &[wire::Fields],
+        _: &[Option<u64>],
+        _: bool,
+    ) -> replay_transport::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(entries);
+        Ok(entries.len())
+    }
+    fn liveness(&mut self, _: u64) -> replay_transport::Result<()> {
+        Ok(())
+    }
+    fn progress(&mut self) -> replay_transport::Result<BTreeMap<String, String>> {
+        Ok(BTreeMap::new())
+    }
+    fn poison(&mut self) {}
+}
+
+fn neutral(f: &Fixture) -> Config {
+    use replay_transport::event_file::NEUTRAL_ID;
+    let mut c = config(f);
+    (c.run_id, c.attempt_id) = (NEUTRAL_ID.into(), NEUTRAL_ID.into());
+    c.groups = vec![NEUTRAL_ID.into()];
+    c
+}
+
+#[test]
+fn event_file_is_the_exact_publisher_stream_and_its_receipt_is_last() {
+    use replay_transport::event_file::{RECEIPT_NAME, STREAM_NAME, WIRE_VERSION, write_event_file};
+    let f = fixture();
+    let raw = RawFields::default();
+    let mut publisher =
+        Publisher::with_sink(raw.clone(), neutral(&f), RiskLimits::default()).unwrap();
+    while publisher.step().unwrap() {}
+    let mut expected = String::new();
+    for fields in raw.0.borrow().iter() {
+        for part in [
+            Some(&fields.record),
+            fields.events.as_ref(),
+            fields.deps.as_ref(),
+        ] {
+            expected.push_str(part.map_or("null", String::as_str));
+            expected.push('\n');
+        }
+        let record: Value = serde_json::from_str(&fields.record).unwrap();
+        assert_eq!(record["version"], WIRE_VERSION);
+    }
+    let mut stored = Vec::new();
+    for _ in 0..2 {
+        let dir = tempdir::TempDir::new("event-file").unwrap();
+        let receipt = write_event_file(neutral(&f), dir.path(), RiskLimits::default()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(dir.path().join(RECEIPT_NAME)).unwrap())
+                .unwrap(),
+            receipt
+        );
+        let logical = prediction_encoder::LogicalIdentity {
+            sha256: receipt["logical"]["sha256"].as_str().unwrap().into(),
+            byte_length: receipt["logical"]["byte_length"].as_u64().unwrap(),
+            line_count: receipt["logical"]["line_count"].as_u64().unwrap(),
+        };
+        assert_eq!(logical.line_count, 3 * raw.0.borrow().len() as u64);
+        assert_eq!(receipt["entries"], raw.0.borrow().len());
+        let mut decoded = Vec::new();
+        prediction_encoder::decode_stream(
+            std::fs::File::open(dir.path().join(STREAM_NAME)).unwrap(),
+            &mut decoded,
+            &logical,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), expected);
+        // Never overwritten.
+        assert!(write_event_file(neutral(&f), dir.path(), RiskLimits::default()).is_err());
+        stored.push(std::fs::read(dir.path().join(STREAM_NAME)).unwrap());
+    }
+    assert_eq!(stored[0], stored[1], "rebuilding gives the same file");
+    // Machines reuse event files by version. This catches output that changed without one.
+    let digest = indexer_types::Sha256::digest(expected.as_bytes())
+        .as_hex()
+        .to_string();
+    assert_eq!(
+        (
+            replay_transport::event_file::EVENT_FILE_VERSION,
+            digest.as_str()
+        ),
+        (
+            1,
+            "5ac5241926a7e604b7ef91302bba47efcf0bf0b628699cb12c04880c96eafd36"
+        ),
+        "publisher output changed: bump EVENT_FILE_VERSION here and in replay/event_file.py, \
+         bump REPLAY_SEMANTICS_VERSION, then update this pair"
+    );
+}
+
+#[test]
+fn event_file_failure_or_run_identity_leaves_no_receipt() {
+    use replay_transport::event_file::{RECEIPT_NAME, STREAM_NAME, write_event_file};
+    let mut f = fixture();
+    let dir = tempdir::TempDir::new("event-file").unwrap();
+    assert!(write_event_file(config(&f), dir.path(), RiskLimits::default()).is_err());
+    corrupt_last_event(&mut f.pin);
+    assert!(write_event_file(neutral(&f), dir.path(), RiskLimits::default()).is_err());
+    assert!(!dir.path().join(STREAM_NAME).exists() && !dir.path().join(RECEIPT_NAME).exists());
+}

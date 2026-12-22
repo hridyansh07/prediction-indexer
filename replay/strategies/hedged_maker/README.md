@@ -21,6 +21,7 @@ an unhedged control ledger fed by the same fills.
 | `accounting.py` | Lots, hedges, exits and money of one path |
 | `output.py` | Row writer, strict reader and the independent money check |
 | `evaluate.py` | The frozen evaluation across games |
+| `protocol.py` | Freezes the protocol over built event packages; hands pool results to the evaluator |
 
 Factory: `replay.strategies.hedged_maker:build`.
 Completed reader: `replay.strategies.hedged_maker:read_completed`.
@@ -40,5 +41,28 @@ Output is `{direction}/{scenario}/{maker ms}-{hedge ms}/maker.json` with
 `maker.ndjson.zst`, twenty in all, then `summary.json`, `manifest.json` and
 `content_receipt.json`. `finish` reads every file back through the strict
 reader and the independent money check before it writes the receipt.
+
+## Evaluating a roster on the replay pool
+
+Every run carries the hash of the protocol document, and that document pins each
+game's snapshot. So the event packages come first
+([REPLAY_POOL_V1.md](../../../docs/REPLAY_POOL_V1.md)):
+
+1. Fill in [hedged-maker.example.json](../../../configs/corpus/hedged-maker.example.json),
+   leaving `<PROTOCOL_SHA256>`. `protocol roster` limits it to the split's games.
+2. `pool submit ... --group coverage` queues the builds. The coverage runs themselves
+   are not needed: a worker with `--slots 0 --build-from` only builds.
+3. `protocol freeze --packages` reads the coordinator's `packages` directory, or a
+   `pool fetch` copy of finished coverage runs. It writes `protocol.json` and one ready
+   spec per block. It refuses an incomplete roster, two packages for one game and
+   uncommitted code.
+4. `pool submit spec-development.json --group maker` from the same commit reuses the
+   packages; `--priority 1` puts it before leftover coverage jobs. `pool fetch` it, then
+   `protocol results --block development` writes the evaluator's `results/` and
+   `snapshots.json`.
+5. `evaluate`. The held-out block repeats step 4 and needs `--locked-protocol`.
+
+The protocol also pins the code archive, the build key and the maker group. A job
+that ran anything else is refused in step 4.
 
 Tests: `replay/tests/test_hedged_maker_*.py`.

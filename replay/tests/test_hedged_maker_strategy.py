@@ -20,8 +20,10 @@ from replay.strategies import load_entrypoint
 from replay.strategies.hedged_maker.contract import RUNS, Inputs, run_name
 from replay.strategies.hedged_maker.output import MakerWriter, read_result, reconciler
 from replay.strategies.hedged_maker.strategy import Board, HedgedMaker, Outputs
-from replay.streams.protocol import Decoder, ProtocolError, books_sha256
+from replay.streams.protocol import Decoder, ProtocolError, books_sha256, freeze
+from replay.tests import test_bundle_coverage as coverage
 from replay.tests.test_passive import END, Tape, native
+from replay.tests.test_preparation import config as preparation_config, prepare
 from replay.tests.test_streams import fields, records
 
 CENT = 10**16
@@ -127,7 +129,7 @@ class Game:
         self.decoder = Decoder("contract", "golden", initial, int(initial["max_entry_bytes"]),
                                sections=frozenset(("record", "events")))
         self.config, self.select = config(snap, fractional), select
-        with patch("replay.strategy_sdk.load_snapshot", return_value=snap):
+        with patch("replay.strategy_sdk.load_snapshot", return_value=freeze(snap)):
             if run:
                 self.root = case.directory()
                 self.key, self.inputs = run, Inputs(self.config)
@@ -667,7 +669,7 @@ class SharedCases(Case):
             self.assertGreater(receipt.pop("terminal"), 0)
             files["content_receipt.json"] = receipt
         self.assertEqual(sparse, first)
-        with patch("replay.strategy_sdk.load_snapshot", return_value=g.snapshot):
+        with patch("replay.strategy_sdk.load_snapshot", return_value=freeze(g.snapshot)):
             result = load_entrypoint("replay.strategies.hedged_maker:read_provisional")(g.root, g.config)
             self.assertEqual(len(result["manifest"]["results"]), 20)
             path = g.root / run_name(*RUNS[0]) / "maker.json"
@@ -743,6 +745,98 @@ class InputCases(Case):
                 contract.strategy_config({**example, **change})
         factory = load_entrypoint("replay.strategies.hedged_maker:build")
         self.assertEqual(factory.sections(example), frozenset(("record", "events")))
+
+
+def full_game():
+    """Two outcomes, one market per venue: the smallest outcomes document that makes a route."""
+    from analysis.claims import claim_id, space_shape_id
+    from analysis.outcome_space import Outcome, OutcomeSpace
+    keys = ["away", "home"]
+    shape = space_shape_id(OutcomeSpace("", "full_game", tuple(Outcome(k, {}) for k in keys), "EXHAUSTIVE", "", {}))
+    claims = {k: claim_id([k], shape) for k in keys}
+    terms = dict(status="observed", changes=[{"from": "1970-01-01T00:00:00Z", "taker_delay_ms": 0}])
+
+    def market(name, subscriptions):
+        sides = list(zip(("home", "away"), subscriptions))
+        return dict(market_id=name, venue=name.split(":")[0], market_type="moneyline_2way", market_status="open",
+                    subscription_ids=subscriptions, outcome_labels=[k for k, _ in sides], mask_status="MASKED",
+                    reason=None, execution_terms=terms,
+                    claims=[dict(claim_key=f"claim={i}", claim_id=claims[k]) for i, (k, _) in enumerate(sides)],
+                    tokens=[dict(subscription_id=s, claim_key=f"claim={i}", negated=False)
+                            for i, (_, s) in enumerate(sides)])
+    return dict(version=2, bundle_id="bundle-1", event_id="event:d1:" + "a" * 64,
+                identities=dict(claim_identity_version=2, claim_algebra_version=1), status="complete", diagnostics=[],
+                participants=["Alpha", "Beta"],
+                spaces=[dict(space_shape_id=shape, scope="full_game", coverage="EXHAUSTIVE", best_of=None,
+                             outcome_keys=keys)],
+                claims=sorted((dict(claim_id=c, space_shape_id=shape, outcome_keys=[k]) for k, c in claims.items()),
+                              key=lambda row: row["claim_id"]),
+                markets=[market("kalshi:series", ["series"]), market("polymarket:series", ["123", "987"])])
+
+
+class Harness(coverage.Harness):
+    """The shared package-test harness: a prepared context on disk and all sixty paths.
+
+    With a ``pin`` it keeps the shared tests' short interval and scales, where nothing can trade.
+    """
+
+    def __init__(self, root, *, pin=None, **kwargs):
+        def settings():
+            value = preparation_config()
+            for row in value["authorities"]:
+                row.update(lane=row["venue"], price_scale="4", quantity_scale="2" if row["venue"] == "kalshi" else "6")
+            if pin is None:
+                value.update(start_ns="0", end_ns=str(END))
+                value["occurrences"][0].update(start_ns="0", end_ns=str(END))
+            return value
+
+        def factory(context):
+            self.cross_config = {**config({}), **context["config"]}
+            return HedgedMaker({**context, "config": self.cross_config})
+        with patch.object(coverage, "config", settings), patch.object(coverage, "build", factory), \
+                patch.object(coverage, "prepare", lambda *a, **k: prepare(*a, **k, outcomes=lambda _: full_game())):
+            super().__init__(root, pin=pin, mixed=True, **kwargs)
+        self.risk, self.sparse = 0, False
+
+    cut = Tape.cut
+
+    def send(self, kind, body):
+        """Fill in the transport evidence the short test tapes leave out, so every strategy accepts them."""
+        if kind == "cut" and body["origin"]["kind"] == "group":
+            ref = self.ref(int(body["origin"]["visible_ns"]))
+            source = dict(epoch="one", anchor=ref, through=ref)
+            body = {**body, "origin": {**body["origin"], "first": ref["address"], "last": ref["address"]},
+                    "market_events": [{**e, "reference": {**ref, "address": {**ref["address"], **e["reference"]["address"]}}}
+                                      for e in body["market_events"]],
+                    "book_transitions": [t if t["decision"]["kind"] == "invalidation" else {**t, "dependency": source}
+                                         for t in body["book_transitions"]]}
+        return super().send(kind, body)
+
+    def populate(self, seed=3):
+        self.cut(0, window=True)
+        self.k, self.p = [], []
+        for sides, venue, books in ((self.k, "kalshi", (("kalshi:series", "outcome"), ("kalshi:series", "complement"))),
+                                    (self.p, "polymarket", (("polymarket:123", "outcome"), ("polymarket:987", "outcome")))):
+            side = Side(self, venue, 0)
+            side.books = books
+            sides.append(side)
+        wander(self, seed)
+
+    def finish(self):
+        self.terminal()
+        self.decoder.finish()
+        self.strategy.finish()
+        return load_entrypoint("replay.strategies.hedged_maker:read_provisional")(self.output, self.cross_config)
+
+
+class PackageCases(Case):
+    def test_the_shared_harness_trades(self):
+        """The version digest is worthless unless its tape reaches fills, hedges and exits."""
+        h = Harness(self.directory())
+        h.populate()
+        rows = h.finish()["summary"]["rows"]
+        for name in ("filled", "paired", "exited"):
+            self.assertGreater(sum(int(row[name]) for row in rows), 0, name)
 
 
 if __name__ == "__main__":

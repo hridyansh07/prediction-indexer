@@ -17,7 +17,7 @@ from replay.fees.domain import (Asset, AssetAmount, AssetKind, Component, Fixed,
 from replay.fees.schedules import Catalog, Kalshi, KalshiKind, Schedule, Scope
 from replay.preparation import digest, encoded
 from replay.strategy_sdk import PreparedInput
-from replay.streams.protocol import Decoder, ProtocolError, books_sha256
+from replay.streams.protocol import Decoder, ProtocolError, books_sha256, freeze
 from replay.tests.test_streams import fields, records
 
 YES, NO = ("kalshi:A", "outcome"), ("kalshi:A", "complement")
@@ -96,7 +96,7 @@ class Tape:
             scopes.append(second)
         snap = dict(version=3, config=config, plans=plans, scopes=scopes,
                     outcomes=dict(provider="universe", document=doc))
-        with patch("replay.strategy_sdk.load_snapshot", return_value=snap):
+        with patch("replay.strategy_sdk.load_snapshot", return_value=freeze(snap)):
             prepared = PreparedInput(dict(version=1, snapshot_directory="test", snapshot_sha256=digest(snap)))
         initial.update(**config, plans=plans, **required(snap))
         self.decoder = Decoder("contract", "golden", initial, 65536, sections=PassiveSimulator.sections)

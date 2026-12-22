@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "targeter_index": "<TARGETER_INDEX>",
+  "runner_config": "<RUNNER_CONFIG>",
+  "canonical_store": "<CANONICAL_STORE>",
+  "work_root": "<WORK_ROOT>",
+  "results_root": "<RESULTS_ROOT>",
+  "ledger": "<LEDGER>",
+  "materializer": "<MATERIALIZER>",
+  "image": {
+    "build_context": "<REPOSITORY_ROOT>",
+    "dockerfile": "docker/replay-runner.Dockerfile"
+  },
+  "redis": {
+    "image": "redis:8.2-alpine",
+    "maxmemory": "256mb"
+  },
+  "limits": {
+    "attempt_seconds": 10800,
+    "run_seconds": 10900,
+    "stall_seconds": 900
+  },
+  "fees": {
+    "template_catalog": "<REVIEWED_FEE_CATALOG_DIRECTORY>",
+    "sources": "<REVIEWED_FEE_SOURCE_DIRECTORY>",
+    "kalshi_member_class": "DIRECT",
+    "limitless_buy_bps": 300,
+    "limitless_sell_bps": 150
+  },
+  "game_state": {
+    "prepare": false
+  },
+  "bundles": {
+    "only": null,
+    "exclude": null
+  },
+  "groups": [
+    {
+      "name": "coverage",
+      "factory": "replay.strategies.bundle_coverage:build",
+      "reader": "replay.strategies.bundle_coverage:read_completed",
+      "config": {
+        "version": 1,
+        "snapshot_directory": "{context}",
+        "snapshot_sha256": "{snapshot_sha256}"
+      },
+      "checks": [],
+      "compare": {
+        "rows": "durations",
+        "key": [
+          "scope",
+          "entity"
+        ]
+      }
+    },
+    {
+      "name": "maker",
+      "factory": "replay.strategies.hedged_maker:build",
+      "reader": "replay.strategies.hedged_maker:read_completed",
+      "config": {
+        "version": 1,
+        "snapshot_directory": "{context}",
+        "snapshot_sha256": "{snapshot_sha256}",
+        "protocol_sha256": "<PROTOCOL_SHA256>",
+        "fees": {
+          "reference_ns": "1797682800000000000",
+          "sources": {
+            "kalshi": [
+              {
+                "url": "https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+                "sha256": "cc27bd9f5c559ba0d3b6dc686dc1484c9235158063dd82af79f0e0422fdad04b",
+                "byte_length": "1583",
+                "retrieved_at": "1791228916000000000"
+              }
+            ],
+            "polymarket": [
+              {
+                "url": "https://docs.polymarket.com/trading/fees",
+                "sha256": "6ec790bc99bc38b3fe8f403e9ea3c6c52bc1b4091f26e90626bfe3fe3b70ebab",
+                "byte_length": "462962",
+                "retrieved_at": "1791228916000000000"
+              }
+            ]
+          }
+        },
+        "orders": {
+          "source": "assumed",
+          "bands": {
+            "kalshi": [
+              [
+                "0",
+                "10000",
+                "100"
+              ]
+            ],
+            "polymarket": [
+              [
+                "0",
+                "10000",
+                "100"
+              ]
+            ]
+          },
+          "market_bands": {},
+          "fractional_series": [
+            "KXNBAGAME",
+            "KXNBASPREAD",
+            "KXNBATOTAL",
+            "KXNCAAFGAME",
+            "KXNCAAFSPREAD",
+            "KXNCAAFTOTAL",
+            "KXNCAAMBGAME",
+            "KXNCAAMBSPREAD",
+            "KXNCAAMBTOTAL",
+            "KXNFLGAME",
+            "KXNFLSPREAD",
+            "KXNFLTOTAL",
+            "KXNHLGAME"
+          ]
+        }
+      },
+      "checks": [],
+      "compare": {
+        "rows": "rows",
+        "key": [
+          "id"
+        ]
+      }
+    }
+  ],
+  "derivative_cache": {
+    "root": "<DERIVATIVE_CACHE>",
+    "max_bytes": 64424509440
+  }
+}

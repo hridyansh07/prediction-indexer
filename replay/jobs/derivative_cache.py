@@ -52,8 +52,9 @@ class DerivativeCache:
             raise ValueError("derivative_cache.max_bytes must be a positive integer")
         self.root, self.max_bytes = Path(root), max_bytes
         self.derivatives = self.root / "derivatives"
-        self.index, self.touches, self.leases = (self.root / name for name in ("index", "touches", "leases"))
-        for path in (self.root, self.derivatives, self.index, self.touches, self.leases):
+        self.index, self.touches, self.leases, self.builds = (
+            self.root / name for name in ("index", "touches", "leases", "building"))
+        for path in (self.root, self.derivatives, self.index, self.touches, self.leases, self.builds):
             bundle._owned_root(path, "derivative cache")
 
     @contextmanager
@@ -214,6 +215,21 @@ class WindowLease:
                     return pin
         self.diagnostics["misses"] += 1
         return None
+
+    @contextmanager
+    def building(self, remote, producer, *, wait=True):
+        """Hold one window while it is prepared; yields False when another bundle holds it and `wait` is off.
+
+        Hold one at a time, so bundles cannot wait for each other. A dead process releases its own.
+        """
+        digest = hashlib.sha256(encoded(_key(remote, producer))).hexdigest()
+        with open(self.cache.builds / digest, "a+b") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
 
     def install(self, source, remote, producer, private_root, materializer, scratch):
         key = _key(remote, producer)

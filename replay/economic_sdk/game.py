@@ -25,7 +25,9 @@ def game_policy(value):
     value = obj(plain(value), "required input windows segment_start priors")
     require(type(value["required"]) is bool, "game required flag")
     source = obj(value["input"], "path sha256")
-    require(type(source["path"]) is str and Path(source["path"]).is_absolute(), "absolute game state path")
+    # Relative only below the working directory: an event package is read from its own root.
+    require(type(source["path"]) is str and bool(source["path"]) and "\0" not in source["path"]
+            and ".." not in Path(source["path"]).parts, "game state path")
     require(not any(p.startswith(".env") or p.endswith((".key", ".pem")) or p in ("credentials", "secrets")
                     for p in Path(source["path"]).parts), "secret game paths forbidden")
     sha(source["sha256"])

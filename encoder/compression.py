@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Protocol
+from typing import Any, BinaryIO, Generator, Iterator, Protocol
 
 __all__ = [
     "DECODE_INPUT_BYTES",
@@ -40,6 +40,7 @@ __all__ = [
     "IdentityMismatch",
     "LogicalIdentity",
     "StoredIdentity",
+    "decode_lines",
     "decode_stream",
     "encode_stream",
     "encoder_version",
@@ -357,6 +358,73 @@ def decode_stream(
     digest checked *before* any decoded byte exists stages the object first —
     that ordering belongs to the archive verifier (§3.5), not to the codec.
     """
+    chunks = _decoded_chunks(
+        source,
+        expected_logical=expected_logical,
+        expected_stored=expected_stored,
+        max_decoded_bytes=max_decoded_bytes,
+        buffer_bytes=buffer_bytes,
+    )
+    while True:
+        try:
+            produced = next(chunks)
+        except StopIteration as finished:
+            return finished.value
+        # Written in full before the generator resumes and counts it.
+        _write_all(sink, produced)
+
+
+def decode_lines(
+    source: _Readable | BinaryIO,
+    *,
+    expected_logical: LogicalIdentity,
+    expected_stored: StoredIdentity | None = None,
+    max_line_bytes: int,
+    buffer_bytes: int = DECODE_INPUT_BYTES,
+) -> Iterator[bytes]:
+    """`decode_stream` as an iterator of lines without their LF.
+
+    Every identity is still checked, but only once the frame has been consumed:
+    lines are provisional until the iterator is exhausted. A caller must not
+    commit anything derived from them before that.
+    """
+    pending: list[bytes] = []
+    pending_bytes = 0
+    for produced in _decoded_chunks(
+        source,
+        expected_logical=expected_logical,
+        expected_stored=expected_stored,
+        max_decoded_bytes=None,
+        buffer_bytes=buffer_bytes,
+    ):
+        head, *rest = produced.split(b"\n")
+        pending.append(head)
+        pending_bytes += len(head)
+        if pending_bytes > max_line_bytes:
+            raise DecodeLimitExceeded(f"decoded line exceeds {max_line_bytes} bytes")
+        if rest:
+            yield b"".join(pending)
+            *complete, tail = rest
+            for line in complete:
+                if len(line) > max_line_bytes:
+                    raise DecodeLimitExceeded(f"decoded line exceeds {max_line_bytes} bytes")
+                yield line
+            pending, pending_bytes = [tail], len(tail)
+
+
+def _decoded_chunks(
+    source: _Readable | BinaryIO,
+    *,
+    expected_logical: LogicalIdentity,
+    expected_stored: StoredIdentity | None,
+    max_decoded_bytes: int | None,
+    buffer_bytes: int,
+) -> Generator[bytes, None, DecodeResult]:
+    """The bounded, identity-checked decode behind both public forms.
+
+    A chunk is counted only after the consumer asks for the next one, so a
+    decoded identity describes bytes the consumer actually took.
+    """
     if buffer_bytes <= 0:
         raise ValueError("buffer_bytes must be positive")
     limit = expected_logical.byte_length if max_decoded_bytes is None else int(max_decoded_bytes)
@@ -388,9 +456,7 @@ def decode_stream(
                     raise DecodeLimitExceeded(
                         f"decoded output exceeds the {limit}-byte maximum this decode accepts"
                     )
-                # Written before it is counted, and written in full. A decoded
-                # identity may only describe bytes the sink actually took.
-                _write_all(sink, produced)
+                yield produced
                 logical.observe(produced)
     except zstandard.ZstdError as error:
         if not bounded.frame_complete:

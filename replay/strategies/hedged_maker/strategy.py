@@ -19,7 +19,6 @@ from replay.economic_sdk.passive.path import STRESS
 from replay.economic_sdk.retention import required
 from replay.fees.domain import Role
 from replay.preparation import digest
-from replay.strategy_sdk import plain
 from replay.streams.protocol import require
 from replay.supervisor import write_json_durable
 
@@ -961,7 +960,7 @@ class HedgedMaker:
         if self.board:
             self.board.engine(cut)
         elif cut.kind == "initial":
-            self.inputs.prepared.bind(plain(cut.body))
+            self.inputs.prepared.bind(cut.body)
         elif cut.kind == "cut":
             self.clock.observe(cut)
         else:

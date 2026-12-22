@@ -6,7 +6,6 @@ from analysis.claims import claim_id
 from replay.economic_intervals import CutClock
 from replay.economic_sdk import bounds, retention
 from replay.economic_sdk.outcomes import outcome_scope
-from replay.strategy_sdk import plain
 from replay.streams.protocol import obj, require, uint
 
 from .books import Pair, key
@@ -252,7 +251,7 @@ class PassiveEngine:
         if cut.kind == "initial":
             require(self.sequence == 0)
             retention.check(cut.body, retention.required(self.snapshot))
-            self.prepared.bind(plain(cut.body))
+            self.prepared.bind(cut.body)
         elif cut.kind == "cut":
             require(self.prepared.bound)
             self._cut(cut)
