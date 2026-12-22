@@ -370,6 +370,43 @@ class PoolTests(unittest.TestCase):
                 build.build(Pipeline(), "writer", document, self.root / "w", self.root / "o",
                             event_input=lambda b: event_input, key=key, runner=writer)
 
+    def test_a_raw_file_is_hashed_once_until_it_changes(self):
+        import os
+        from archive.storage import local
+        from replay.pool.build import RawWindows
+        root, notes = self.root / "raw", self.root / "notes"
+        root.mkdir()
+        big, small = root / "evidence.zst", root / "receipt.json"
+        big.write_bytes(b"x" * (RawWindows.SMALL + 1)); small.write_bytes(b"{}")
+        hashed, real = [], local._hash_file
+
+        def count(path, size):
+            hashed.append(Path(path).name)
+            threading.Event().wait(0.05)
+            return real(path, size)
+
+        plain = local.LocalObjectStore(root)
+        expected = {name: plain.head(name) for name in ("evidence.zst", "receipt.json")}
+        with patch.object(local, "_hash_file", count):
+            found = []
+            threads = [threading.Thread(target=lambda: found.append(RawWindows(root, notes).head("evidence.zst")))
+                       for _ in range(3)]
+            [t.start() for t in threads]; [t.join(10) for t in threads]
+            self.assertEqual((found, hashed), ([expected["evidence.zst"]] * 3, ["evidence.zst"]))
+            store = RawWindows(root, notes)
+            self.assertEqual([store.head("receipt.json") for _ in range(2)], [expected["receipt.json"]] * 2)
+            self.assertEqual(hashed.count("receipt.json"), 2)          # the commit marker is never remembered
+            self.assertIsNone(store.head("absent"))
+            for note in notes.iterdir():                               # torn by a crash
+                note.write_bytes(note.read_bytes()[:20])
+            self.assertEqual(store.head("evidence.zst"), expected["evidence.zst"])
+            self.assertEqual(hashed.count("evidence.zst"), 2)
+            before = big.stat()
+            big.write_bytes(b"y" * (RawWindows.SMALL + 1))             # same size, other bytes
+            os.utime(big, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+            self.assertEqual(store.head("evidence.zst"), plain.head("evidence.zst"))
+            self.assertNotEqual(store.head("evidence.zst").sha256, expected["evidence.zst"].sha256)
+
     def test_saved_contexts_become_an_index_that_reads_back_the_same_records(self):
         from replay.pool.saved_contexts import build
         from replay.targeter_index import TargeterIndex

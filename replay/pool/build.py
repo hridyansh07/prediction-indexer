@@ -6,7 +6,10 @@ then `replay-event-file`. Workers never need any of these inputs.
 
 from __future__ import annotations
 
+import dataclasses
+import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +17,8 @@ from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
+from archive.storage.base import ObjectMetadata
+from archive.storage.local import LocalObjectStore
 from replay import event_file
 from replay.corpus import spec as specs
 from replay.pool import package as packages
@@ -80,9 +85,57 @@ class Builder:
                                                   "event_file": str(Path(event_file_binary).resolve())}))
 
 
+class RawWindows(LocalObjectStore):
+    """Canonical windows whose large files are hashed once, not again for every event that overlaps them.
+
+    Preparation asks for the identity of every raw file it needs, even when the prepared window
+    is cached. This remembers the answer while the file's size and modification time stay the
+    same. Reading a raw file still verifies its bytes, and receipts are always hashed again.
+    """
+
+    SMALL = 1 << 20
+
+    def __init__(self, root, notes, **options):
+        super().__init__(root, **options)
+        self.notes = Path(notes)
+        self.notes.mkdir(parents=True, exist_ok=True)
+
+    def head(self, key):
+        path = self._path_for(key)
+        try:
+            state = os.stat(path, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if state.st_size <= self.SMALL:
+            return super().head(key)
+        stamp = [state.st_size, state.st_mtime_ns]
+        with open(self.notes / digest(str(path).encode()), "a+b") as note:
+            fcntl.flock(note, fcntl.LOCK_EX)   # builders that need one file wait for one hash
+            note.seek(0)
+            try:
+                saved = json.loads(note.read())
+                if saved["stamp"] == stamp:
+                    kind, encoding = self._read_attributes(key)
+                    return dataclasses.replace(ObjectMetadata(**saved["metadata"]), content_type=kind,
+                                               content_encoding=encoding)
+            except (ValueError, KeyError, TypeError):
+                pass   # new or torn: hash the file
+            found = super().head(key)
+            if found is not None and found.byte_length == state.st_size:
+                note.truncate(0)
+                note.write(canonical({"stamp": stamp, "metadata": dataclasses.asdict(found)}))
+            return found
+
+
+def raw_windows(spec):
+    options = {"store_id": "corpus-canonical"}
+    if "derivative_cache" not in spec:
+        return LocalObjectStore(spec["canonical_store"], **options)
+    return RawWindows(spec["canonical_store"], Path(spec["derivative_cache"]["root"]) / "raw-hashes", **options)
+
+
 def make_pipeline(spec, work):
     from archive.storage.factory import build_store
-    from archive.storage.local import LocalObjectStore
     from replay.corpus.pipeline import Pipeline
     from replay.jobs.bundle import ensure_bundle
     from replay.jobs.contracts import parse_runner_config
@@ -99,7 +152,7 @@ def make_pipeline(spec, work):
         history, prepare = HistoryClient(spec["universe_base_url"], timeout=120), prepare_stage
         event_input = lambda bundle_id: ""
     return Pipeline(spec, corpus_key="", config=parse_runner_config(json.dumps(raw, sort_keys=True).encode()),
-                    canonical=LocalObjectStore(spec["canonical_store"], store_id="corpus-canonical"), history=history,
+                    canonical=raw_windows(spec), history=history,
                     game_store=build_store([work]) if spec["game_state"]["prepare"] else None, image_id=None,
                     ensure_bundle=ensure_bundle, prepare_stage=prepare, supervisor_config=supervisor_config,
                     prepare_game_state=prepare_game_state, run_bench=None), event_input
