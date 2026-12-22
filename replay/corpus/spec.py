@@ -6,7 +6,8 @@ import json
 import tempfile
 from pathlib import Path
 
-FIELDS = {"version", "universe_base_url", "runner_config", "canonical_store", "work_root", "results_root",
+SOURCES = ("universe_base_url", "targeter_index")   # exactly one names the bundle context
+FIELDS = {"version", "runner_config", "canonical_store", "work_root", "results_root",
           "ledger", "materializer", "image", "redis", "limits", "fees", "game_state", "bundles", "groups"}
 GROUP_FIELDS = {"name", "factory", "reader", "config", "checks", "compare"}
 CORPUS_TOKENS = {"@corpus:fees", "@corpus:valuation"}
@@ -19,12 +20,17 @@ def _closed(value, fields, label, optional=frozenset()):
 
 
 def load(path, *, read_only=False):
-    spec = _closed(json.loads(Path(path).read_bytes()), FIELDS, "corpus spec", {"derivative_cache"})
+    spec = _closed(json.loads(Path(path).read_bytes()), FIELDS, "corpus spec", {"derivative_cache", *SOURCES})
+    if sum(name in spec for name in SOURCES) != 1:
+        raise ValueError(f"corpus spec needs exactly one of {list(SOURCES)}")
     if spec["version"] != 1:
         raise ValueError("corpus spec version")
     for key in ("runner_config", "canonical_store", "materializer"):
         if not Path(spec[key]).exists():
             raise ValueError(f"corpus spec {key} does not exist: {spec[key]}")
+    if "targeter_index" in spec and not (type(spec["targeter_index"]) is str and Path(spec["targeter_index"]).is_absolute()
+                                         and (Path(spec["targeter_index"]) / "index.json").is_file()):
+        raise ValueError("corpus spec targeter_index must be an absolute directory holding a committed index.json")
     _closed(spec["image"], {"build_context", "dockerfile"}, "image")
     _closed(spec["redis"], {"image", "maxmemory"}, "redis")
     _closed(spec["limits"], {"attempt_seconds", "run_seconds", "stall_seconds"}, "limits")

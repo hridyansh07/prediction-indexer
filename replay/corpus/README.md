@@ -7,10 +7,10 @@ bundle under `results_root/<corpus key[:16]>/<bundle>/`, and writes
 
 ## Per bundle
 
-1. Resolve the bundle's history from Universe.
+1. Resolve the bundle's history from Universe or the targeter bundle index.
 2. Materialize from the read-only `canonical_store` through a disposable overlay.
    The canonical store is never written.
-3. Prepare the context. The outcomes must come from Universe. If preparation
+3. Prepare the context. The outcomes must be available. If preparation
    records them as unavailable, the context is prepared again (3 attempts, with
    5 s then 15 s waits). If they never arrive, the bundle fails at stage `outcomes`.
 4. Re-scope the fee catalog and, if enabled, prepare game state.
@@ -25,12 +25,36 @@ bundle under `results_root/<corpus key[:16]>/<bundle>/`, and writes
 
 A SQLite ledger (`ledger`) makes the run resumable. A failed stage is recorded
 for that bundle and never stops the corpus. `--retry-failed` reruns failures.
-The retired-bundle list is cached next to the ledger as `retired-bundles.json`.
+With a Universe URL, the retired-bundle list is cached next to the ledger as
+`retired-bundles.json`.
 
 The corpus key binds the groups, image source commit, materializer, runner
 config, fees and limits, so results from different inputs never mix. A dirty
 checkout changes the key and is refused unless you pass `--allow-dirty`. Commit
 before a real run.
+
+## Bundle context without a server
+
+A spec names exactly one source: `universe_base_url`, or `targeter_index`, the
+absolute path of a [targeter bundle index](../../docs/specs/TARGETER_BUNDLE_INDEX_V1.md)
+built by `python -m replay.targeter_index build`. Corpus keys of URL specs are
+unchanged.
+
+With an index, each bundle is committed under its own key: the SHA-256 of the
+spec's corpus key and its event's `input_sha256`. Rebuilding the index reruns only
+the events whose inputs changed. The others keep their results, and a superseded
+result stays in place under its old key. Consequences:
+
+- `results_root` has one `<key[:16]>/` directory per event, not one per corpus. A
+  reader that lists a single key directory sees one event's bundles.
+- `status`, `verify` and `verify --deep` cover the bundles in the spec's current
+  index, so that index must be present. Superseded results are not included.
+- The image ID is still shared by the whole corpus, and the printed corpus key is
+  the one common to every bundle. The index path is not part of any key.
+- The retired list is read from the index on every run, never cached, and one
+  open index serves keys, history and preparation for the whole run.
+- Runs that failed while the index was built are counted on start. Their detail is
+  in `index.json` under `failures`. `--bundle` refuses a bundle the index lacks.
 
 ## Verification and deep audits
 
@@ -165,7 +189,8 @@ deleted, including the interrupted bench output; the redo recreates it from noth
 A SIGKILL (grace period exceeded) skips cleanup: remove leftover `bench-corpus-*`
 containers and networks by hand, then rerun.
 
-The container uses host networking, so `universe_base_url` can point at a
+A `targeter_index` must also sit under `CORPUS_ROOT` or `CORPUS_REPO`. The
+container uses host networking, so `universe_base_url` can point at a
 Universe tunnel on the host's loopback (for example
 `ssh -f -N -L 18080:127.0.0.1:8080 <universe host>`).
 
