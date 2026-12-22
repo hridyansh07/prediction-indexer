@@ -67,3 +67,18 @@ To migrate an operator-owned configuration:
 This change does not run the corpus, access cloud archives, deploy Universe,
 change services, or start a live pilot. See the
 [corpus runner](../../replay/corpus/README.md) for the existing execution commands.
+
+# Hedged maker reference
+
+[`hedged-maker.example.json`](hedged-maker.example.json) is a template for the
+[hedged maker](../../replay/strategies/hedged_maker/README.md) on the
+[replay pool](../../docs/REPLAY_POOL_V1.md). Replace every `<...>` value except
+`<PROTOCOL_SHA256>`, which `protocol freeze` fills in.
+
+- `coverage` is the light group that builds the event packages first. Neither group
+  needs extra time points, so both use the same package.
+- `fees.sources` in the `maker` group pins the reviewed fee evidence: the text extract
+  of the Kalshi schedule and the Polymarket fee page, both retrieved 2026-10-05/06.
+  Whether a Kalshi series charged makers on the day stays open; both scenarios run.
+- `fractional_series` lists the series whose catalogue showed fractional traded volume
+  at 2026-12-19 12:20 UTC, before the first game. `bands` are whole cents, `assumed`.

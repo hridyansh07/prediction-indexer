@@ -800,6 +800,18 @@ class Harness(coverage.Harness):
 
     cut = Tape.cut
 
+    def send(self, kind, body):
+        """Fill in the transport evidence the short test tapes leave out, so every strategy accepts them."""
+        if kind == "cut" and body["origin"]["kind"] == "group":
+            ref = self.ref(int(body["origin"]["visible_ns"]))
+            source = dict(epoch="one", anchor=ref, through=ref)
+            body = {**body, "origin": {**body["origin"], "first": ref["address"], "last": ref["address"]},
+                    "market_events": [{**e, "reference": {**ref, "address": {**ref["address"], **e["reference"]["address"]}}}
+                                      for e in body["market_events"]],
+                    "book_transitions": [t if t["decision"]["kind"] == "invalidation" else {**t, "dependency": source}
+                                         for t in body["book_transitions"]]}
+        return super().send(kind, body)
+
     def populate(self, seed=3):
         self.cut(0, window=True)
         self.k, self.p = [], []
