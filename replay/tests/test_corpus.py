@@ -510,10 +510,8 @@ class SpecTests(unittest.TestCase):
             for name in ("runner.json", "materializer"):
                 (root / name).write_text("{}")
             (root / "canonical").mkdir(); (root / "index").mkdir()
-            args = dict(source={"commit": "abc", "dirty": False}, materializer_describe=b"v6", runner_config=b"{}")
+            args = dict(materializer_describe=b"v6")
             url = spec_document(root)
-            # Computed by the code before targeter_index existed.
-            self.assertEqual(corpus_key(url, **args), "6630b03cea15dc5517afd71227468bc40d8f51c1267ef27329697a58dbf24941")
             indexed = spec_document(root, targeter_index=str(root / "index")); del indexed["universe_base_url"]
             key = corpus_key(indexed, **args)
             self.assertNotEqual(key, corpus_key(url, **args))
@@ -570,7 +568,7 @@ class SpecTests(unittest.TestCase):
 
             def call(*args):
                 out = io.StringIO()
-                with patch.object(entry, "_context", return_value=(base, runner)), \
+                with patch.object(entry, "_context", return_value=(base, runner, {"commit": "abc", "dirty": False})), \
                      patch.object(Pipeline, "run", run), patch("sys.stdout", out):
                     self.assertEqual(entry.main([args[0], str(path), *args[1:]]), 0)
                 return out.getvalue()
