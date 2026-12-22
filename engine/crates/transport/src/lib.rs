@@ -1,5 +1,6 @@
 //! One single-producer, fixed-membership Redis attempt. No retry or resumption.
 pub mod buffer;
+pub mod event_file;
 mod redis_sink;
 pub mod wire;
 pub use buffer::{

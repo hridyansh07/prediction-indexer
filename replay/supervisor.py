@@ -495,7 +495,11 @@ def read_result(path, digest, attempt, groups):
 def read_success(root):
     """Independent closed reader. Attests completion, NOT episode schema/content."""
     root = Path(root)
-    config = validate(read(root / "run.json"))
+    config = read(root / "run.json")
+    if type(config) is dict and config.get("version") == 2:
+        from replay.event_file import read_success as read_event_file_success
+        return read_event_file_success(root)
+    validate(config)
     digest = identity(config)
     receipt = obj(
         read(root / "SUCCESS.json"), "version identity attempt terminal outputs"

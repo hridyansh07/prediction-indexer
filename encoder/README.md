@@ -118,6 +118,11 @@ with open(derivative, "rb") as source, open(restored, "wb") as sink:
                   max_decoded_bytes=result.logical.byte_length)
 ```
 
+`decode_lines(source, expected_logical=…, expected_stored=…, max_line_bytes=…)` yields
+the same decoded payload one LF-terminated line at a time, for readers that act on
+records as they arrive. Every check still runs, but identity mismatches surface only at
+the end, so a caller must not commit anything before the iterator finishes.
+
 ```rust
 use prediction_encoder::{DEFAULT_ZSTD_LEVEL, decode_stream, encode_stream};
 
@@ -134,6 +139,8 @@ manifest and tests.
 
 - Raw archive objects: `<segment>.ndjson.zst` derived from a sealed segment, with
   the logical identity checked against the seal (`archive/README.md`).
+- Event files: `stream.ndjson.zst`, committed by `stream_receipt.json`
+  (`docs/specs/EVENT_FILES_V1.md`).
 - Canonical windows: `evidence.ndjson.zst` and `provenance.ndjson.zst`, each one
   frame, committed by `receipt.json` (`ingester/FORMATS.md`).
 
