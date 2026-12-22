@@ -37,3 +37,5 @@ target-record format remains owned by
 [`TARGETER_BUNDLE_INDEX_V1.md`](TARGETER_BUNDLE_INDEX_V1.md) proposes replacing the
 Universe server as replay's bundle-context source with immutable files built from
 the Targeter run archive by Universe's own pure derivation functions.
+
+[`PASSIVE_FILL_MODEL_V1.md`](PASSIVE_FILL_MODEL_V1.md) proposes trade-backed maker fills and risk estimates for Kalshi and Polymarket replay.
