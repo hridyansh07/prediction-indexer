@@ -10,7 +10,7 @@ COPY encoder/rust/ encoder/rust/
 COPY ingester/ ingester/
 COPY engine/ engine/
 COPY replay/streams/attempt.lua replay/streams/attempt.lua
-RUN flags="${RUSTFLAGS:-$([ "$TARGETARCH" = amd64 ] && echo "-C target-cpu=x86-64-v3")}" \
+RUN flags="${RUSTFLAGS:-$(if [ "$TARGETARCH" = amd64 ]; then echo "-C target-cpu=x86-64-v3"; fi)}" \
     && RUSTFLAGS="$flags" cargo build --locked --release --manifest-path engine/Cargo.toml \
       -p replay-transport --bin replay-publish \
     && RUSTFLAGS="$flags" cargo build --locked --release --manifest-path engine/Cargo.toml \

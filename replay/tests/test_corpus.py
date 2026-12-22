@@ -407,6 +407,96 @@ class SpecTests(unittest.TestCase):
             self.assertEqual(base, corpus_key(spec_document(root, derivative_cache={"root": "/cache", "max_bytes": 100}),
                                               **args))
 
+    def test_targeter_index_replaces_the_url_and_leaves_url_keys_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / "sources").mkdir(); (root / "sources/a.html").write_text("fee page")
+            for name in ("runner.json", "materializer"):
+                (root / name).write_text("{}")
+            (root / "canonical").mkdir(); (root / "index").mkdir()
+            args = dict(source={"commit": "abc", "dirty": False}, materializer_describe=b"v6", runner_config=b"{}")
+            url = spec_document(root)
+            # Computed by the code before targeter_index existed.
+            self.assertEqual(corpus_key(url, **args), "6630b03cea15dc5517afd71227468bc40d8f51c1267ef27329697a58dbf24941")
+            indexed = spec_document(root, targeter_index=str(root / "index")); del indexed["universe_base_url"]
+            key = corpus_key(indexed, **args)
+            self.assertNotEqual(key, corpus_key(url, **args))
+            self.assertEqual(key, corpus_key({**indexed, "targeter_index": "/moved"}, **args))
+            path = root / "s.json"
+            path.write_text(json.dumps(indexed))
+            with self.assertRaisesRegex(ValueError, "targeter_index"):   # no committed index.json yet
+                specs.load(path)
+            (root / "index/index.json").write_text("{}")
+            self.assertEqual(specs.load(path), indexed)
+            neither = {k: v for k, v in indexed.items() if k != "targeter_index"}
+            for value in (neither, {**indexed, "universe_base_url": "http://127.0.0.1:1"}):
+                path.write_text(json.dumps(value))
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    specs.load(path)
+
+    def test_indexed_corpus_redoes_only_events_whose_inputs_changed(self):
+        from replay.corpus import __main__ as entry
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("runner.json", "materializer"):
+                (root / name).write_text("{}")
+            (root / "canonical").mkdir()
+            index, bench = root / "index", root / "bench"
+            (index / "events").mkdir(parents=True)
+            bench.mkdir(); (bench / "result.json").write_text("{}")
+
+            def write_index(inputs):
+                bundles, events = {"live": {"event_id": "e:b1", "retired": False}}, {}
+                for number, (bundle, digest) in enumerate(sorted(inputs.items())):
+                    start = f"2026-01-0{9 - number}T00:00:00Z"   # b1 captured last
+                    raw = json.dumps({"version": 1, "event_id": "e:" + bundle, "bundles": {
+                        bundle: {"history": [{"capture_start_at": start}]}}}).encode()
+                    name = f"events/{bundle}.{digest[:16]}.json"
+                    (index / name).write_bytes(raw)
+                    events["e:" + bundle] = {"file": name, "file_sha256": hashlib.sha256(raw).hexdigest(),
+                                             "input_sha256": digest}
+                    bundles[bundle] = {"event_id": "e:" + bundle, "retired": True}
+                (index / "index.json").write_text(json.dumps({"version": 1, "events": events, "bundles": bundles,
+                                                              "failures": []}))
+
+            spec = spec_document(root, targeter_index=str(index), game_state={"prepare": False})
+            del spec["universe_base_url"]
+            path = root / "spec.json"; path.write_text(json.dumps(spec))
+            base, ran = "f" * 64, []
+            runner = (Path(__file__).resolve().parents[2] / "configs/replay_runner.json").read_bytes()
+
+            def run(pipeline, bundle_id):
+                ran.append(bundle_id)
+                self.assertIs(pipeline.history.index, pipeline.prepare_stage.keywords["universe"].index)
+                sha = results.commit(bench, pipeline.results_dir(bundle_id), corpus_key=pipeline.bundle_key(bundle_id),
+                                     bundle_id=bundle_id, status="SUCCESS", bench_exit=0, game_state=None)
+                return "done", 0, sha, []
+
+            def call(*args):
+                out = io.StringIO()
+                with patch.object(entry, "_context", return_value=(base, runner)), \
+                     patch.object(Pipeline, "run", run), patch("sys.stdout", out):
+                    self.assertEqual(entry.main([args[0], str(path), *args[1:]]), 0)
+                return out.getvalue()
+
+            write_index({"b1": "1" * 64, "b2": "2" * 64})
+            call("run")
+            self.assertEqual(ran, ["b2", "b1"])   # oldest capture first; never the unretired bundle
+            write_index({"b1": "1" * 64, "b2": "3" * 64})
+            self.assertIn("processed 1, skipped 1", call("run"))
+            self.assertEqual(ran, ["b2", "b1", "b2"])
+            kept = [Path(spec["results_root"]) / entry.event_key(base, d * 64)[:16] / b
+                    for d, b in (("1", "b1"), ("2", "b2"), ("3", "b2"))]
+            for directory in kept:   # the superseded result is retained, not overwritten
+                self.assertEqual(results.verify(directory)["bundle_id"], directory.name)
+            self.assertEqual(results.verify(kept[2])["corpus_key"], entry.event_key(base, "3" * 64))
+            self.assertIn('"bundles": 2', call("status"))
+            self.assertIn("verified 2, failed 0", call("verify"))
+            with patch("replay.corpus.deep.audit", return_value=[{"group": "g", "status": "PASS"}]):
+                self.assertIn("deep verified 2, failed 0", call("verify", "--deep"))
+            self.assertFalse(Path(spec["ledger"]).with_name("retired-bundles.json").exists())
+            with self.assertRaisesRegex(SystemExit, "absent from the targeter index: b9"):
+                call("run", "--bundle", "b9")
+
     def test_derivative_cache_is_optional_closed_writable_and_disjoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

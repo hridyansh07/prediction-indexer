@@ -554,10 +554,16 @@ class TargeterIndex:
         data = (self.root / "index.json").read_bytes()
         if len(data) > MAX_INDEX_BYTES:
             raise TargeterIndexError("index.json exceeds its byte bound")
+        self.index_sha256 = _sha256(data)
         self.index = json.loads(data)
         if self.index.get("version") != INDEX_VERSION:
             raise TargeterIndexError("unsupported targeter index version")
         self._cache: tuple[str, dict[str, Any]] | None = None
+
+    def event_entry(self, bundle_id: str) -> dict[str, str]:
+        """The bundle's committed event: its id, file, file hash and input hash."""
+        event_id = self.index["bundles"][bundle_id]["event_id"]
+        return {"event_id": event_id, **self.index["events"][event_id]}
 
     def _event(self, bundle_id: str) -> dict[str, Any]:
         entry = self.index["bundles"].get(bundle_id)
@@ -599,8 +605,8 @@ class TargeterIndex:
 class IndexedUniverse:
     """The `UniverseHTTP` call surface over a committed index."""
 
-    def __init__(self, root: Path) -> None:
-        self.index = TargeterIndex(root)
+    def __init__(self, source: Path | TargeterIndex) -> None:
+        self.index = source if isinstance(source, TargeterIndex) else TargeterIndex(source)
 
     def __call__(self, occurrence, bundle_id):
         from replay.preparation import SourceUnavailable
@@ -622,8 +628,8 @@ class IndexedUniverse:
 class IndexedHistory:
     """`HistoryClient.resolve` over a committed index: same entry checks, no HTTP."""
 
-    def __init__(self, root: Path) -> None:
-        self.index = TargeterIndex(root)
+    def __init__(self, source: Path | TargeterIndex) -> None:
+        self.index = source if isinstance(source, TargeterIndex) else TargeterIndex(source)
 
     def resolve(self, job_id, request, config):
         from replay.jobs.stages import HistoryClient, StageFailure

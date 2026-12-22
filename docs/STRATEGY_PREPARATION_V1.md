@@ -252,6 +252,10 @@ duplicate or invalid values fail before requesting evidence; values are not logg
   --env-file /absolute/project/.env
 ```
 
-This invokes the same `UniverseHTTP` for selections and outcomes and the existing
+`--index INDEX` replaces the endpoint with a committed
+[targeter bundle index](specs/TARGETER_BUNDLE_INDEX_V1.md); an exported
+`UNIVERSE_BASE_URL` alongside it is refused.
+
+Without `--index`, this invokes the same `UniverseHTTP` for selections and outcomes and the existing
 strict preparation writer/reader. No archive fallback is selected implicitly.
 Offline replay consumes the pinned context; it does not load this setting.

@@ -34,7 +34,7 @@ asserted-record backfill and deferred write-on-change proposal. The implemented
 target-record format remains owned by
 [`targeter/v2/DELIVERY.md`](../../targeter/v2/DELIVERY.md).
 
-[`TARGETER_BUNDLE_INDEX_V1.md`](TARGETER_BUNDLE_INDEX_V1.md) proposes replacing the
+[`TARGETER_BUNDLE_INDEX_V1.md`](TARGETER_BUNDLE_INDEX_V1.md) (implemented) replaces the
 Universe server as replay's bundle-context source with immutable files built from
 the Targeter run archive by Universe's own pure derivation functions.
 

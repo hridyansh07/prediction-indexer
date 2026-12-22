@@ -393,52 +393,66 @@ def resolve_scope(config, occurrence, detail):
 
 
 def _validated_evidence(config, items, version, *, stored=False):
-    evidence = []
+    """Yield (retained item, identity of its full detail), one occurrence at a time.
+
+    The identity covers relationships that version 3 drops, so repeated reads
+    must agree even on what is not kept. Only retained bytes are budgeted.
+    """
     size = 2  # Array brackets, plus a comma between successive items below.
-    seen = {}
-    for occurrence, item in zip(config["occurrences"], items, strict=True):
+    for index, (occurrence, item) in enumerate(zip(config["occurrences"], items, strict=True)):
         obj(item, "provider detail")
         choice(item["provider"], "universe targeter")
         detail = validate_detail(
             item["detail"], occurrence, config["bundle_id"], projected=stored and version == 3
         )
-        # Repeated reads must agree even on relationships we won't keep.
         identity = digest(detail)
-        require(
-            seen.get(detail["run_id"], identity) == identity,
-            "occurrence evidence changed",
-        )
-        seen[detail["run_id"]] = identity
         if version == 3 and not stored:
             context = detail["context"].copy()
             del context["relationships"]
             item = {**item, "detail": {**detail, "context": context}}
-        size += len(encoded(item)) + (1 if evidence else 0)
+        size += len(encoded(item)) + (1 if index else 0)
         require(size <= MAX_SNAPSHOT_BYTES, "evidence byte budget")
-        evidence.append(item)
-    return evidence
+        yield item, identity
 
 
 def build_snapshot(config, evidence, outcomes=None):
     """Build from complete selections. Omitting outcomes preserves the v1 shape."""
+    return _build_snapshot(
+        config, evidence, outcomes, 1 if outcomes is None else SNAPSHOT_VERSION
+    )
+
+
+def _build_snapshot(config, items, outcomes, version, *, stored=False):
     validate_config(config)
-    require(len(array(evidence)) == len(config["occurrences"]))
-    version = 1 if outcomes is None else SNAPSHOT_VERSION
-    evidence = _validated_evidence(config, evidence, version)
+    _validate_outcomes(config, outcomes, version)
+    require(len(array(items)) == len(config["occurrences"]))
+    # Lazy: each occurrence is validated, compared and resolved before the next.
+    evidence = _validated_evidence(config, items, version, stored=stored)
     return _assemble_snapshot(config, evidence, outcomes, version)
 
 
-def _assemble_snapshot(config, evidence, outcomes, version):
-    from replay.outcome_model import outcome_books, validate_outcomes
+def _validate_outcomes(config, outcomes, version):
+    from replay.outcome_model import validate_outcomes
 
     if version != 1:
         validate_outcomes(outcomes, config["bundle_id"])
-    scopes = []
-    for occurrence, item in zip(config["occurrences"], evidence, strict=True):
+
+
+def _assemble_snapshot(config, validated, outcomes, version):
+    """Resolve (item, identity) pairs whose outcomes were already validated."""
+    from replay.outcome_model import outcome_books
+
+    evidence, scopes, seen = [], [], {}
+    for occurrence, (item, identity) in zip(config["occurrences"], validated, strict=True):
         detail = item["detail"]
+        require(
+            seen.setdefault(detail["run_id"], identity) == identity,
+            "occurrence evidence changed",
+        )
         scope = resolve_scope(config, occurrence, detail)
         if version != 1:
             scope["outcome_books"] = outcome_books(scope, detail, outcomes)
+        evidence.append(item)
         scopes.append(scope)
     required = {key(b) for s in scopes for b in s["required_books"]}
     require(len(required) <= MAX_BOOKS, "book plan budget")
@@ -500,11 +514,9 @@ def load_snapshot(directory, *, expected_sha256=None):
         "version config evidence scopes plans membership_basis history_complete"
         + (" outcomes" if version != 1 else ""),
     )
-    config = validate_config(snapshot["config"])
-    items = array(snapshot["evidence"])
-    require(len(items) == len(config["occurrences"]))
-    evidence = _validated_evidence(config, items, version, stored=True)
-    rebuilt = _assemble_snapshot(config, evidence, snapshot.get("outcomes"), version)
+    rebuilt = _build_snapshot(
+        snapshot["config"], snapshot["evidence"], snapshot.get("outcomes"), version, stored=True
+    )
     require(encoded(snapshot) == encoded(rebuilt), "resolved snapshot conflict")
     require(
         digest(snapshot["config"]) == receipt["config_sha256"],
@@ -555,8 +567,10 @@ def prepare(config, directory, *, universe, fallback=None, outcomes=None):
             not (root / "context.json").exists(),
             "uncommitted preparation; use a new directory",
         )
-        evidence = _validated_evidence(
-            config, _selections(config, universe, fallback), SNAPSHOT_VERSION
+        # Each full detail is validated and hashed, then reduced, as it is read.
+        # Repeated-run identity is compared after the outcomes are validated.
+        validated = list(
+            _validated_evidence(config, _selections(config, universe, fallback), SNAPSHOT_VERSION)
         )
         from replay.outcome_model import UNAVAILABLE
 
@@ -577,7 +591,8 @@ def prepare(config, directory, *, universe, fallback=None, outcomes=None):
                 "document": decode(encoded(document), MAX_BYTES),
             }
         )
-        snapshot = _assemble_snapshot(config, evidence, recorded_outcomes, SNAPSHOT_VERSION)
+        _validate_outcomes(config, recorded_outcomes, SNAPSHOT_VERSION)
+        snapshot = _assemble_snapshot(config, validated, recorded_outcomes, SNAPSHOT_VERSION)
         write_json_durable(root / "context.json", snapshot)
         payload = (root / "context.json").read_bytes()
         require(len(payload) <= MAX_SNAPSHOT_BYTES, "serialized snapshot too large")
