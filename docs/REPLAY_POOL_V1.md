@@ -1,0 +1,161 @@
+# Replay pool V1
+
+Status: **implemented** (`replay/pool/`), tested on one machine. It has not yet run across
+two physical machines; see [§9](#9-not-verified-yet).
+
+The replay pool shares replay work between machines you own. One machine, the
+**coordinator**, keeps the job list and the files. Every other machine runs a **worker**
+that asks for a job whenever it is free, downloads what the job needs, runs it and sends
+the result back. No worker needs a copy of the captured data. Nothing is split in
+advance, and a worker may join, leave or crash at any time.
+
+It does not replace the [local bench](LOCAL_REPLAY_BENCH_V1.md) for one-off checks, or
+the [corpus runner](../replay/corpus/README.md), whose per-bundle result layout the
+downstream extraction still expects (§8).
+
+## 1. Parts
+
+| Part | Runs on | Needs |
+|---|---|---|
+| Coordinator (`serve`) | one always-on machine | disk for event packages and results |
+| Worker (`work`) | any machine, including the coordinator | CPU, Python, a local disk cache |
+| Builder (`work --build-from`) | a machine holding the canonical store | canonical windows, the two Rust binaries |
+| `submit`, `status`, `recheck`, `fetch` | anywhere with a checkout | the token file |
+
+A job is one strategy group over one event. If the event's
+[event package](specs/EVENT_FILES_V1.md) does not exist yet, `submit` queues a build job
+first, which only a builder with the same build key can take.
+
+## 2. Setup
+
+Every machine needs Python 3.11.4 or newer (tested with 3.13) and a checkout:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[replay-redis]' 'orjson==<version>' 'zstandard==<version>'
+```
+
+The `orjson` and `zstandard` versions must match the submitting machine's
+(`.venv/bin/pip freeze`), because stored bytes depend on them. A worker with other
+versions is never given the job, and `status` says so. Workers need no Docker, Redis,
+Rust or canonical data.
+
+On the coordinator, from a checkout:
+
+```bash
+.venv/bin/python -m replay.pool init /path/to/pool          # creates /path/to/pool/token
+.venv/bin/python -m replay.pool serve /path/to/pool --host <address>
+```
+
+`serve` listens on this machine only unless `--host` names another address. Copy the
+token file to each worker over a trusted channel (for example `scp`) and keep its mode
+at `600`. Then, on a worker:
+
+```bash
+.venv/bin/python -m replay.pool work http://<address>:8787 --token <file> --cache <fast local dir>
+```
+
+Useful options: `--slots` (jobs at a time, default cores minus two), `--cache-gb` (default
+100), `--name`, and `--until-idle`. On the coordinator itself, `--packages-from
+/path/to/pool/packages` uses the stored packages in place of a second copy.
+
+On the machine with the canonical store, add
+`--build-from SPEC --event-file <replay-event-file binary>` to the same command.
+
+```bash
+cargo build --release --manifest-path engine/Cargo.toml -p replay-transport --bin replay-event-file
+cargo build --release --manifest-path engine/Cargo.toml -p replay-normalizers --example materialize_range
+```
+
+A coordinator under WSL 2 needs its port reachable from the network (mirrored networking,
+or a port proxy, plus a Windows firewall rule) and must be set not to sleep.
+
+## 3. Running a strategy
+
+```bash
+.venv/bin/python -m replay.pool submit http://<address>:8787 --token <file> SPEC \
+  --event-file <replay-event-file binary> [--group NAME] [--bundle ID] [--limit N]
+.venv/bin/python -m replay.pool status http://<address>:8787 --token <file>
+.venv/bin/python -m replay.pool fetch  http://<address>:8787 --token <file> SUBMISSION DIR
+```
+
+SPEC is a [corpus spec](../configs/corpus/README.md). The pool uses its groups, bundle
+selection, index, fees, runner config, canonical store, materializer and derivative
+cache. It ignores the image, Redis, limits, ledger and result paths, and refuses groups
+with bench `checks`.
+
+## 4. Changes between commits
+
+- **Code is pinned per job.** `submit` uploads the committed code (`HEAD`), and each worker
+  runs exactly that archive, whatever its own checkout holds. Uncommitted changes are
+  refused unless `--allow-dirty`, which still sends `HEAD`.
+- **Results are keyed by declared versions, not commits:** event package, group name,
+  factory, reader, settings, `STRATEGY_VERSION` and `REPLAY_SEMANTICS_VERSION`. The same key
+  is never run twice. If output can change, bump the version, as in the corpus runner's
+  [version-bump rule](../replay/corpus/README.md#version-bump-rule). `--fresh` reruns anyway.
+- A worker refuses a job whose declared versions its code does not have.
+- The worker program itself is updated by hand. A protocol change makes an old worker stop
+  with a message instead of guessing.
+
+## 5. What happens when something breaks
+
+| Event | Result |
+|---|---|
+| Worker crashes, sleeps or loses network | its loan expires after 120 s and another worker gets the job |
+| It comes back with a finished result | the result is accepted, or compared if another one arrived first |
+| Job fails | retried once, on another machine if there is one; then `failed`, with the reason in `status` |
+| Job kills five workers in a row | `failed`, not retried forever |
+| Coordinator restarts | loans, uploads and unfinished checks resume; workers wait and retry |
+| Transfer is cut | resumes from the last received byte; a wrong hash restarts it |
+| Coordinator disk below 5 GB free | no new jobs are lent; running ones finish |
+
+## 6. Trusting a result
+
+The coordinator marks a job done only after a separate process has hashed every file,
+matched the run to its job and event file, and read it with the strategy's own completed
+reader. `recheck SUBMISSION N` runs N finished jobs again, on a different machine when
+there is one, and compares the bytes. Two different results for one job become
+`mismatch`: both are kept, and neither is silently preferred.
+
+## 7. Access
+
+Every request and reply is signed with the shared token (HMAC-SHA-256, fresh nonce, five
+minutes of clock tolerance). The token itself is never sent, and job processes never see
+it. Traffic is authenticated but **not encrypted**, so use a trusted home network or a
+private VPN, and never expose the port to the internet.
+
+Anyone holding the token can submit code that every worker will run. Treat it like an SSH
+key. A build job inherits its worker's environment, because preparing game state reads
+the archive settings; replay jobs get a minimal one.
+
+## 8. Storage
+
+```
+pool/
+  token  pool.sqlite3
+  code/<sha256>.tar
+  packages/<package sha256>/
+  results/<job sha256>/{result.json,run/}
+  incoming/                     uploads that are not checked yet
+```
+
+Results are stored per event **and** strategy. A completed-result reader must run with the
+event package as its working directory; `fetch` copies both. The corpus extraction and
+aggregation tools read the corpus runner's per-bundle layout and do not read this one yet.
+
+Nothing is deleted automatically on the coordinator. After a build-key change the old
+packages stay until an operator removes them. Workers evict their least recently used
+cached packages.
+
+### Events whose server or run archive is gone
+
+A committed corpus result keeps the selection records and outcomes it was prepared from.
+`python -m replay.pool.saved_contexts OUT RESULT...` turns such results into a
+[targeter bundle index](specs/TARGETER_BUNDLE_INDEX_V1.md), so current code can prepare
+those events again. Its outcomes are the ones saved then, not re-derived.
+
+## 9. Not verified yet
+
+- a run between two physical machines, and WSL 2 networking;
+- building packages for the whole corpus;
+- game-state packages on real data.
