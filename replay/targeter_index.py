@@ -29,7 +29,7 @@ INDEX_VERSION = 1
 EVENT_FILE_VERSION = 1
 # Bump when the derivation changes in a way that alters an event file for the
 # same inputs; it is part of every event's input hash.
-DERIVATION_VERSION = 2
+DERIVATION_VERSION = 3
 MAX_EVENT_FILE_BYTES = 1024 * 1024 * 1024
 MAX_INDEX_BYTES = 256 * 1024 * 1024
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -104,6 +104,9 @@ class _State:
         self.selected_markets: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self.terms: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}  # run -> market -> term
         self.claim_ids: dict[tuple[str, str, str], set[str]] = {}
+        # The space shapes those claims were drawn from, and what the market meant then.
+        self.claim_shapes: dict[tuple[str, str, str], set[str]] = {}
+        self.claim_meanings: dict[tuple[str, str, str], set[str]] = {}
         self.identity = sqlite3.connect(":memory:")
         self.identity.row_factory = sqlite3.Row
         self.identity.executescript(_IDENTITY_SCHEMA)
@@ -294,10 +297,46 @@ def _ingest(state: _State, verified) -> None:
     state.terms[run.run_id] = {
         (term["venue"], term["venue_market_id"]): term for term in verified.execution_terms
     }
+    shapes = {claim["claim_id"]: claim["space_shape_id"] for claim in claims["claims"]}
+    run_events = {event["event_id"]: event for event in resolved["events"]}
+    run_venue_events = {
+        (row["venue"], row["venue_event_id"]): row for row in resolved["venue_events"]
+    }
+    meanings = {
+        (row["venue"], row["venue_market_id"]): _market_meaning(
+            run_events[row["event_id"]],
+            run_venue_events[(row["venue"], row["venue_event_id"])],
+            row,
+        )
+        for row in resolved["venue_markets"]
+    }
     for member in claims["market_claims"]:
-        state.claim_ids.setdefault(
-            (member["venue"], member["venue_market_id"], member["claim_key"]), set()
-        ).add(member["claim_id"])
+        key = (member["venue"], member["venue_market_id"], member["claim_key"])
+        state.claim_ids.setdefault(key, set()).add(member["claim_id"])
+        state.claim_shapes.setdefault(key, set()).add(shapes[member["claim_id"]])
+        state.claim_meanings.setdefault(key, set()).add(meanings[key[:2]])
+
+
+def _market_meaning(
+    event: Mapping[str, Any], venue_event: Mapping[str, Any], market: Mapping[str, Any]
+) -> str:
+    """Everything a market's claims are resolved from, except the listed ladder."""
+    return _sha256(canonical_bytes({
+        "participants": event["participants"],
+        "venue_event_id": market["venue_event_id"],
+        "venue_participants": venue_event.get("participants"),
+        "league_family": venue_event.get("league_family"),
+        "ties_possible": venue_event.get("ties_possible"),
+        "format": venue_event.get("format"),
+        "fragment_type": venue_event.get("fragment_type"),
+        **{
+            name: market[name]
+            for name in (
+                "canonical_class", "market_type", "scope", "title", "parameters",
+                "subscription_ids", "outcome_labels",
+            )
+        },
+    }))
 
 
 def _selection_record(state: _State, bundle_id: str, run_id: str) -> dict[str, Any]:
@@ -394,9 +433,19 @@ def _outcomes(state: _State, bundle_id: str) -> dict[str, Any]:
     venue_events = [stored.venue_events[key] for key in sorted(stored.venue_events)]
     venue_markets = [stored.venue_markets[key] for key in sorted(stored.venue_markets)]
 
-    def matches(venue, native, claim_key, claim_id):
-        recorded = state.claim_ids.get((venue, native, claim_key))
-        return not recorded or claim_id in recorded
+    def matches(venue, native, claim_key, claim_id, shape):
+        key = (venue, native, claim_key)
+        recorded = state.claim_ids.get(key)
+        if not recorded or claim_id in recorded:
+            return True
+        if shape in state.claim_shapes[key]:
+            return False
+        # Every recorded ID names a subset of another space shape, so the IDs
+        # cannot agree or disagree with this one: outcome keys are ranks within
+        # the listed ladder. Compare what the market meant instead.
+        market = stored.venue_markets[(venue, native)]
+        venue_event = stored.venue_events[(venue, market["venue_event_id"])]
+        return state.claim_meanings[key] == {_market_meaning(stored.event, venue_event, market)}
 
     return bundle_document(
         event, venue_events, venue_markets,
