@@ -414,6 +414,19 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.coordinator.queue.claim("stranger", {
             "kind": "replay", "environment": codes.environment(), "packages": [], "build_key": None})["job"], "x")
 
+    def test_a_failed_job_returns_to_the_only_machine_that_can_do_it(self):
+        self.submit(groups=[self.groups[1]])
+        builder, runner = self.client("builder"), self.client("runner")
+        self.claim(runner, build_key=None)                         # replays only
+        loan = self.claim(builder, "build", slots=0)               # builds only
+        builder.call("fail", lease=loan["lease"], error="disk hiccup")
+        self.deliver_package(builder)                              # the retry must not wait for the runner
+        self.claim(builder, "build", slots=0)                      # (the helper above claimed with a replay slot)
+        self.wait(lambda: "queued" in self.states().get("coverage", ()))
+        loan = self.claim(runner, build_key=None)
+        runner.call("fail", lease=loan["lease"], error="hiccup")
+        self.assertIsNotNone(self.claim(runner, build_key=None))   # the builder runs no replays
+
     def test_ordinary_strategies_share_an_event_file_and_time_shifts_ask_for_one_that_covers_them(self):
         self.ready()
         shifted = json.loads(json.dumps(self.groups[0]))

@@ -156,20 +156,24 @@ class Queue:
             self._expire(now)
             self.db.execute("INSERT INTO workers VALUES (?,?,?) ON CONFLICT(worker) DO UPDATE SET info = excluded.info,"
                             " seen = excluded.seen", (worker, canonical(info).decode(), now))
-            others = self._one("SELECT count(*) n FROM workers WHERE worker != ? AND seen > ?", worker, now - 600)["n"]
+            others = [json.loads(r["info"]) for r in self._all(
+                "SELECT info FROM workers WHERE worker != ? AND seen > ?", worker, now - 600)]
+            # Prefer a second opinion from another machine, but only one that could take this job.
+            elsewhere = (any(o["build_key"] == info["build_key"] for o in others) if info["kind"] == "build" else
+                         any(o["slots"] and o["environment"] == info["environment"] for o in others))
             cached = set(info["packages"])
             busy = {r["package"]: r["n"] for r in self._all(
                 "SELECT j.package, count(*) n FROM leases l JOIN jobs j USING (job) WHERE l.state = 'active'"
                 " AND l.worker != ? GROUP BY j.package", worker)}
             failed_here = {r["job"] for r in self._all(
-                "SELECT job FROM leases WHERE worker = ? AND state = 'failed'", worker)} if others else set()
+                "SELECT job FROM leases WHERE worker = ? AND state = 'failed'", worker)} if elsewhere else set()
             best, best_rank = None, None
             for row in self._all(
                     "SELECT rowid, job, kind, package, build_key, priority, state, recheck, worker FROM jobs j WHERE kind = ? AND environment = ? AND (state = 'queued' OR recheck = 1"
                     " AND state IN ('done','excluded','game_state_unavailable') AND NOT EXISTS (SELECT 1 FROM leases l"
                     " WHERE l.job = j.job AND l.state IN ('active','verifying')))", info["kind"], info["environment"]):
                 if (row["job"] in failed_here or row["kind"] == "build" and row["build_key"] != info["build_key"]
-                        or row["recheck"] and others and row["worker"] == worker):
+                        or row["recheck"] and elsewhere and row["worker"] == worker):
                     continue
                 rank = (-row["priority"], row["package"] not in cached, busy.get(row["package"], 0), row["rowid"])
                 if best is None or rank < best_rank:
