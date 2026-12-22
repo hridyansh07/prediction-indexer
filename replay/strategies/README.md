@@ -12,6 +12,7 @@ and documentation here. Start with its README, then its specification.
 | [cross_venue_arbitrage](cross_venue_arbitrage/README.md) | Two-leg complete sets across venues |
 | [same_venue_implication_cover](same_venue_implication_cover/README.md) | Strict implication covers on one venue |
 | [cross_venue_implication_cover](cross_venue_implication_cover/README.md) | Strict implication covers across venues |
+| [hedged_maker](hedged_maker/README.md) | Modelled passive fills on one venue, hedged on the other |
 
 Every package exposes `build`, `read_provisional` and `read_completed`.
 Supervisor and bench references use `replay.strategies.<name>:build` and
