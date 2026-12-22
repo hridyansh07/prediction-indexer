@@ -205,11 +205,14 @@ Supply that selected directory as `fee_catalog_directory`, not `OUT_DIR`.
 3. Create a run network. Start Redis ≥ 8.2 with `--maxmemory`, `noeviction`,
    no persistence, and the configured memory.
 4. Start the runner container on that network:
-   - every mount from `mounts` is read-only, plus a single writable mount for
-     `OUT_DIR`;
+   - every mount from `mounts` is read-only. The only writable mounts are
+     `OUT_DIR` and `/scratch`, a disposable directory beside `OUT_DIR` that is
+     removed with the containers. The publisher copies one whole compressed
+     window there at a time, so the disk holding `OUT_DIR` needs room for the
+     largest window (about 2.1 GB for a December 2026 US-sports window);
    - the entrypoint is `python -m replay.bench.inside /bench/spec.resolved.json`;
-   - the one environment variable is the literal `REPLAY_PARTICIPANT_DIAGNOSTICS=1`,
-     so a failed strategy participant writes
+   - the environment holds only literals: `TMPDIR=/scratch`, and
+     `REPLAY_PARTICIPANT_DIAGNOSTICS=1`, so a failed strategy participant writes
      `OUT_DIR/run/<attempt>/<group>/failure.json` (exit code, cause chain, and
      traceback, capped at 16 KiB). Container logs don't show participant output,
      because the supervisor discards child stderr.

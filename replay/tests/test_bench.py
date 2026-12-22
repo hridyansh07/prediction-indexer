@@ -222,7 +222,16 @@ class BenchTests(unittest.TestCase):
             names.extend(args[args.index('--name') + 1] for args in creates)
             runner = next(args for args in creates if args[args.index('--name') + 1].endswith('-runner'))
             mounts = [runner[i + 1] for i, arg in enumerate(runner) if arg == '--mount']
-            self.assertEqual(sum('readonly' not in mount for mount in mounts), 1)
+            # The publisher copies a whole compressed window into TMPDIR. Weekend windows
+            # exceed the 1 GiB RAM-backed /tmp, so scratch is a disposable host directory.
+            output = (self.root / ('docker' + str(i))).resolve()
+            writable = [m for m in mounts if 'readonly' not in m]
+            self.assertEqual(len(writable), 2)
+            self.assertEqual(writable[0], f'type=bind,src={output},dst=/bench')
+            scratch = Path(writable[1].removeprefix('type=bind,src=').removesuffix(',dst=/scratch'))
+            self.assertEqual(scratch.parent, output.parent)
+            self.assertIn('TMPDIR=/scratch', runner)
+            self.assertFalse(scratch.exists())
             self.assertIn('--read-only', runner)
             self.assertTrue(all('readonly' in m for m in mounts if 'dst=/bench/context' in m))
             self.assertEqual(fake.objects, {})
@@ -239,10 +248,11 @@ class BenchTests(unittest.TestCase):
             runner = next(args for args, _ in fake.calls if args[0] == 'create'
                           and args[args.index('--name') + 1].endswith('-runner'))
             env = [runner[i + 1] for i, arg in enumerate(runner) if arg == '--env']
-            self.assertEqual(env, ['REPLAY_PARTICIPANT_DIAGNOSTICS=1']
+            self.assertEqual(env, ['REPLAY_PARTICIPANT_DIAGNOSTICS=1', 'TMPDIR=/scratch']
                              + (['REPLAY_FEE_CROSSCHECK=1'] if value == '1' else []))
 
     def _assert_evidence(self, output, fake):
+        self.assertEqual(list(output.parent.glob('.bench-*-scratch')), [])
         self.assertEqual(fake.objects, {})
         self.assertEqual(read_json(output / 'result.json')['status'], 'FAILED')
         self.assertTrue((output / 'logs/runner.log').exists())

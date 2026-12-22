@@ -65,7 +65,7 @@ def validate_run_spec(spec, *, check_paths=True):
         # cannot be shadowed. User mounts must also be disjoint from one another.
         for reserved in ('/bench/context', '/bench/fees', '/bench/game_state.json', '/bench/run', '/bench/groups',
                          '/bench/spec.resolved.json', '/bench/input.json', '/bench/result.json',
-                         '/bench/logs', '/bench/orchestration.json', '/bench/image.id'):
+                         '/bench/logs', '/bench/orchestration.json', '/bench/image.id', '/scratch'):
             base = Path(reserved)
             require(dest != base and not dest.is_relative_to(base) and not base.is_relative_to(dest), 'mount shadows a reserved container path')
         require(all(not dest.is_relative_to(other) and not other.is_relative_to(dest) for other in destinations), 'overlapping mounts')
