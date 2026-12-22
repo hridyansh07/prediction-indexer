@@ -48,6 +48,14 @@ def retired_bundles(base_url, *, timeout=120, opener=None):
     return [row["bundle_id"] for row in sorted(retired, key=lambda r: (r["capture_start_at"], r["bundle_id"]))]
 
 
+def indexed_retired_bundles(index):
+    """Every retired bundle of one targeter bundle index, oldest capture first."""
+    # Grouped by event: the reader keeps one verified event file at a time.
+    retired = sorted(index.retired_bundles(), key=lambda b: index.event_entry(b)["event_id"])
+    starts = {b: min(row["capture_start_at"] for row in index.history(b)) for b in retired}
+    return sorted(retired, key=lambda b: (starts[b], b))
+
+
 def _strategy_class(factory_ref):
     module, attr = factory_ref.split(":")
     build = getattr(importlib.import_module(module), attr)
@@ -91,12 +99,18 @@ def _stage(name, function, *args, **kwargs):
 
 
 class Pipeline:
-    """Dependencies are injected so tests run without Universe, GCS, Rust or Docker."""
+    """Dependencies are injected so tests run without Universe, GCS, Rust or Docker.
+
+    `bundle_key(bundle_id)` names the key a bundle's result is committed under. It
+    is the corpus key itself unless the context comes from a targeter index.
+    """
 
     def __init__(self, spec, *, corpus_key, config, canonical, history, game_store, image_id,
-                 ensure_bundle, prepare_stage, supervisor_config, prepare_game_state, run_bench, sleep=time.sleep):
+                 ensure_bundle, prepare_stage, supervisor_config, prepare_game_state, run_bench, sleep=time.sleep,
+                 bundle_key=None):
         self.spec, self.corpus_key, self.config = spec, corpus_key, config
         self.canonical, self.history, self.game_store = canonical, history, game_store
+        self.bundle_key = bundle_key or (lambda bundle_id: corpus_key)
         self.image_id = image_id
         self.ensure_bundle, self.prepare_stage = ensure_bundle, prepare_stage
         self.supervisor_config, self.prepare_game_state, self.run_bench = supervisor_config, prepare_game_state, run_bench
@@ -107,7 +121,7 @@ class Pipeline:
             self.derivative_cache = DerivativeCache(**spec["derivative_cache"])
 
     def results_dir(self, bundle_id):
-        return Path(self.spec["results_root"]) / self.corpus_key[:16] / bundle_id
+        return Path(self.spec["results_root"]) / self.bundle_key(bundle_id)[:16] / bundle_id
 
     def run(self, bundle_id):
         """Return (state, bench_exit, receipt_sha256, excluded_groups); raise StageError on a failed stage."""
@@ -163,7 +177,8 @@ class Pipeline:
             groups, excluded = _stage("preflight", preflight_groups, groups, resolve)
             if not groups:
                 raise StageError("preflight", RuntimeError(f"every group refused: {excluded}"))
-            document = _stage("run_config", self._run_config, job_id, request, ready, snapshot, context, work)
+            document = _stage("run_config", self._run_config, job_id, request, ready, snapshot, context, work,
+                              self.bundle_key(bundle_id)[:16])
             from replay.economic_sdk.retention import for_groups
             document["transport"].update(for_groups(snapshot, [dict(g, config=resolve(g["config"])) for g in groups]))
             (work / "run.json").write_text(json.dumps(document, indent=1))
@@ -175,7 +190,7 @@ class Pipeline:
                 "context_directory": str(context), "fee_catalog_directory": str(catalog),
                 "mounts": self._derivative_mounts(work),
                 "limits": self.spec["limits"],
-                "groups": [{"name": g["name"], "factory": g["factory"], "revision": self.corpus_key[:16],
+                "groups": [{"name": g["name"], "factory": g["factory"], "revision": self.bundle_key(bundle_id)[:16],
                             "config": g["config"], "reader": g["reader"], "checks": g["checks"],
                             "compare": g["compare"]} for g in groups],
             }
@@ -192,7 +207,7 @@ class Pipeline:
             if game_path is not None:
                 kept.append(("game_state/game_state.json", game_path))
             receipt_sha = _stage("commit", results.commit, work / "bench", self.results_dir(bundle_id),
-                                 corpus_key=self.corpus_key, bundle_id=bundle_id, status=status,
+                                 corpus_key=self.bundle_key(bundle_id), bundle_id=bundle_id, status=status,
                                  bench_exit=exit_code, game_state=game_state, excluded_groups=excluded,
                                  inputs=kept)
             state = {"SUCCESS": "done", "GAME_STATE_UNAVAILABLE": "game_state_unavailable"}.get(status, "failed")
@@ -229,7 +244,7 @@ class Pipeline:
         return [{"host": str(self.derivative_cache.derivatives), "container": DERIVATIVES_MOUNT},
                 {"host": str(work / "derivatives"), "container": PRIVATE_DERIVATIVES_MOUNT}]
 
-    def _run_config(self, job_id, request, ready, snapshot, context, work):
+    def _run_config(self, job_id, request, ready, snapshot, context, work, revision):
         import replay.jobs.stages as stages
         # The publisher preflight is a Linux binary; the bench container repeats
         # the same validation, so skip it on the host (as the fixture builder does).
@@ -237,7 +252,7 @@ class Pipeline:
         try:
             document = self.supervisor_config(job_id, request, self.config, ready.receipt, ready.pins, snapshot,
                                               context, publisher=PUBLISHER, python=PYTHON,
-                                              image_revision=self.corpus_key[:16])
+                                              image_revision=revision)
         finally:
             stages.validate_supervisor = original
         for item in document["transport"]["inputs"]:
@@ -261,21 +276,22 @@ def run_corpus(pipeline, ledger, bundles, *, retry_failed=False, log=print):
     """
     done = skipped = 0
     for index, bundle_id in enumerate(bundles, 1):
-        row = ledger.state(pipeline.corpus_key, bundle_id)
+        key = pipeline.bundle_key(bundle_id)
+        row = ledger.state(key, bundle_id)
         if row is not None and (row["state"] in ("done", "game_state_unavailable")
                                 or (row["state"] == "failed" and not retry_failed)):
             skipped += 1
             continue
         if row is not None and row["state"] == "failed":
             shutil.rmtree(pipeline.results_dir(bundle_id), ignore_errors=True)   # replaced by the retry
-        ledger.start(pipeline.corpus_key, bundle_id)
+        ledger.start(key, bundle_id)
         started = time.monotonic()
         try:
             state, exit_code, receipt, excluded = pipeline.run(bundle_id)
             detail = {"excluded_groups": excluded} if excluded else {}
             if pipeline.cache_diagnostics is not None:
                 detail["derivative_cache"] = pipeline.cache_diagnostics
-            ledger.finish(pipeline.corpus_key, bundle_id, state, seconds=time.monotonic() - started,
+            ledger.finish(key, bundle_id, state, seconds=time.monotonic() - started,
                           bench_exit=exit_code, receipt_sha256=receipt,
                           detail=json.dumps(detail) if detail else None)
             note = f" excluded={[e['group'] for e in excluded]}" if excluded else ""
@@ -284,7 +300,7 @@ def run_corpus(pipeline, ledger, bundles, *, retry_failed=False, log=print):
             detail = "".join(traceback.format_exception(error.error))[-4000:]
             if pipeline.cache_diagnostics is not None:
                 detail = json.dumps({"error": detail, "derivative_cache": pipeline.cache_diagnostics})
-            ledger.finish(pipeline.corpus_key, bundle_id, "failed", seconds=time.monotonic() - started,
+            ledger.finish(key, bundle_id, "failed", seconds=time.monotonic() - started,
                           stage=error.stage, detail=detail)
             log(f"[{index}/{len(bundles)}] {bundle_id} FAILED at {error.stage}: {error}")
         except KeyboardInterrupt as interrupt:

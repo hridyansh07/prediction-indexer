@@ -308,6 +308,25 @@ class UniverseEdgeDeploymentTests(unittest.TestCase):
         self.assertIn("materialize_range --describe", self.runner)
         # The bench image has no job-runner entrypoint; the bench passes its own.
         self.assertNotIn("ENTRYPOINT", self.runner)
+
+    def test_rust_flags_shell_succeeds_on_every_architecture(self) -> None:
+        # A failed `[ … ] && echo` inside the assignment ended the arm64 build
+        # before cargo started, with no output naming the cause.
+        for name in ("replay-runner", "corpus-runner"):
+            text = (ROOT / "docker" / f"{name}.Dockerfile").read_text(encoding="utf-8")
+            (assignment,) = re.findall(r'^RUN (flags=.*?) \\$', text, re.MULTILINE)
+            for arch, override, expected in (
+                ("arm64", "", ""),
+                ("amd64", "", "-C target-cpu=x86-64-v3"),
+                ("amd64", "-C debuginfo=1", "-C debuginfo=1"),
+            ):
+                with self.subTest(image=name, arch=arch, override=override):
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", f'{assignment} && printf %s "$flags"'],
+                        env={"TARGETARCH": arch, "RUSTFLAGS": override},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (0, expected))
         self.assertNotIn("replay.ops", self.runner)
 
     def test_caddy_fronts_only_the_read_only_universe_api(self) -> None:

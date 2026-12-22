@@ -1,6 +1,7 @@
 # Targeter bundle index
 
-Status: **phase 1 implemented** (`replay/targeter_index.py`; corpus wiring pending). Replaces the Universe server as replay's source of bundle
+Status: **implemented**: the index (`replay/targeter_index.py`), `prepare_context --index`,
+`replay.bench prepare --index` and the corpus runner's `targeter_index`. Replaces the Universe server as replay's source of bundle
 context. Extends [STRATEGY_PREPARATION_V1.md](../STRATEGY_PREPARATION_V1.md) and the
 [corpus runner](../../replay/corpus/README.md). Reuses
 [universe](../../universe/README.md) derivation code as a library.
@@ -96,24 +97,26 @@ OUT/
 ## 3. Consumption
 
 - **Preparation sources:**
-  - `replay.preparation_sources.IndexedUniverse(OUT)` loads `index.json` and
+  - `replay.targeter_index.IndexedUniverse(OUT)` loads `index.json` and
     resolves `bundle_id` → event file. It verifies the event file's hash on open
     and implements the `UniverseHTTP` call surface. Calling it with
     `(occurrence, bundle_id)` returns the selection detail; `outcomes(bundle_id)`
     returns the outcomes.
   - `IndexedHistory(OUT)` implements `HistoryClient.resolve`, and
-    `retired_bundles(OUT)` lists the retired bundles.
+    `TargeterIndex(OUT).retired_bundles()` lists the retired bundles.
 - **Validation:** replay's validators (`validate_detail`, `validate_document`,
   `HistoryClient._selection`, `resolve_occurrences`) run on the rebuilt bodies
   unchanged.
 - Prepared v3 contexts omit `relationships` after validation. Event files retain the full list.
 - **CLI and corpus:**
-  - `replay.prepare_context` gains `--index OUT`, which is mutually exclusive
-    with `UNIVERSE_BASE_URL`.
+  - `replay.prepare_context` and `replay.bench prepare` take `--index OUT`, which
+    is mutually exclusive with `UNIVERSE_BASE_URL`.
   - A corpus spec may name `"targeter_index": OUT` instead of
     `"universe_base_url"`. The corpus key binds each event's `input_sha256`. A
     rebuilt index then only changes results for events whose inputs changed, so
-    unchanged events keep their committed corpus results.
+    unchanged events keep their committed corpus results. Each bundle is therefore
+    committed under its own key, the SHA-256 of the spec's corpus key and its
+    event's `input_sha256` ([corpus README](../../replay/corpus/README.md)).
 
 ## 4. Limits and failure
 

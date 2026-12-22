@@ -1,5 +1,6 @@
 """Small, identity-valid documents; no live Universe or retained fixture."""
 
+import copy
 import hashlib
 import tempfile
 import unittest
@@ -219,6 +220,37 @@ class PreparationOutcomeTests(unittest.TestCase):
                     universe=lambda *_: detail(),
                     outcomes=source,
                 )
+
+    def test_two_faults_report_outcomes_before_changed_evidence(self):
+        # Failure order predates snapshot v3: outcomes are fetched and validated
+        # before repeated-run identity, and before a supplied item's validation.
+        d = detail()
+        c = config(d)
+        c["occurrences"][0]["end_ns"] = "20"
+        c["occurrences"].append({**c["occurrences"][0], "start_ns": "20", "end_ns": "40"})
+        changed = copy.deepcopy(d)
+        changed["context"]["relationships"] = relationships()
+        bad = {"provider": "universe", "document": {"bad": 1}}
+
+        with self.assertRaisesRegex(ProtocolError, "closed schema"):
+            build_snapshot(config(d), [{"provider": "universe", "detail": {**d, "run_id": "other"}}], {"bad": 1})
+        with self.assertRaisesRegex(ProtocolError, "occurrence evidence changed"):
+            build_snapshot(c, [{"provider": "universe", "detail": x} for x in (d, changed)],
+                           {"provider": "universe", "document": document()})
+        with self.assertRaisesRegex(ProtocolError, "resolved scope sentinel"), \
+             patch("replay.preparation.resolve_scope", side_effect=ProtocolError("resolved scope sentinel")):
+            # The first occurrence is resolved before the second is examined.
+            build_snapshot(c, [{"provider": "universe", "detail": d}, {"bad": 1}],
+                           {"provider": "universe", "document": document()})
+        conflict = HTTPError("url", 409, "conflict", {}, None)
+        for i, (outcomes, error) in enumerate((
+            (Mock(side_effect=conflict), "HTTP Error 409"),
+            (Mock(return_value=bad["document"]), "closed schema"),
+            (Mock(return_value=document()), "occurrence evidence changed"),
+        )):
+            with self.subTest(i), self.assertRaisesRegex((HTTPError, ProtocolError), error):
+                prepare(c, self.root / str(i), universe=Mock(side_effect=[d, changed]), outcomes=outcomes)
+            self.assertFalse((self.root / str(i) / "context.json").exists())
 
     def test_closed_validation_and_tampering(self):
         validate_document(document(), "bundle-1")

@@ -24,7 +24,7 @@ This spec adds three things and nothing else:
 
 1. a read-only Universe endpoint that returns a bundle's outcome model from one
    ID the caller already has (§3);
-2. snapshot `context.json` version 2, which freezes that model and maps every
+2. snapshot `context.json` (version 2 when introduced, now version 3), which freezes that model and maps every
    captured book to a mask (§4);
 3. a small SDK view that strategies call from `baskets()` (§5).
 
@@ -230,7 +230,11 @@ At most 8 spaces, 1,024 keys per space, 4,096 claims, and `DETAIL_ROW_LIMIT`
 markets per event; exceeding any of them raises `DetailTooLarge` (`413`, the
 existing mapping). Rebuild cost is one bundle's markets per request.
 
-## 4. Preparation: `context.json` version 2
+## 4. Preparation: `context.json`
+
+This model entered `context.json` at version 2. The current version is 3, which
+keeps everything below and only omits `relationships` from the stored evidence
+([STRATEGY_PREPARATION_V1.md](STRATEGY_PREPARATION_V1.md)).
 
 ### 4.1 Fetch
 
@@ -323,7 +327,7 @@ This checks internal consistency and identity only. It does not re-derive masks.
 ### 4.4 Snapshot
 
 ```text
-version: 2
+version: 3
 config, evidence, plans, membership_basis, history_complete   (unchanged)
 scopes[]: existing keys + outcome_books
 outcomes: {provider, document} | {provider: null, unavailable}
@@ -332,8 +336,8 @@ outcomes: {provider, document} | {provider: null, unavailable}
 - `build_snapshot(config, evidence, outcomes)` derives `outcome_books`
   deterministically from the config, the evidence, and the recorded `outcomes`.
 - `load_snapshot` accepts version 1 (no `outcomes`, no `outcome_books`) and
-  version 2, and keeps its rule of rebuilding and comparing byte-for-byte.
-- `prepare` always writes version 2.
+  versions 2 and 3, and keeps its rule of rebuilding and comparing byte-for-byte.
+- `prepare` always writes version 3.
 - The receipt format is unchanged (version 1).
 - All existing bounds (§Bounds of
   [`STRATEGY_PREPARATION_V1.md`](STRATEGY_PREPARATION_V1.md)) still apply to
@@ -395,8 +399,8 @@ provider. Strategies must not describe a payoff as locked without that label.
 ## 6. Documentation changes
 
 - [`STRATEGY_PREPARATION_V1.md`](STRATEGY_PREPARATION_V1.md): replace "No …
-  outcome masks … is performed" with a pointer here; document snapshot version 2
-  and the `outcomes` source.
+  outcome masks … is performed" with a pointer here; document the current
+  snapshot version (3, which carries this model) and the `outcomes` source.
 - [`universe/README.md`](../universe/README.md): add the
   endpoint row.
 - [`ECONOMIC_STRATEGY_SDK_V1.md`](ECONOMIC_STRATEGY_SDK_V1.md) §12: close the
@@ -433,17 +437,17 @@ All offline, with small hand-authored rows, no live Universe or cloud.
 
 **Preparation** (`replay/tests/test_preparation.py`):
 
-- A version-2 snapshot from a fake `outcomes` source: `outcome_books` for
+- A version-3 snapshot from a fake `outcomes` source: `outcome_books` for
   Kalshi outcome and complement (complement negated), Polymarket tokens, and
   Limitless.
 - `NOT_IN_MODEL`, `SUBSCRIPTION_MISMATCH`, and a copied non-`MASKED` status.
-- Unavailable outcomes (404, `SourceUnavailable`, no source): a version-2
+- Unavailable outcomes (404, `SourceUnavailable`, no source): a version-3
   snapshot with `OUTCOMES_UNAVAILABLE` books.
 - `409` and a malformed document abort.
 - A tampered claim key list, a tampered shape key, and an unsorted list each
   fail §4.3.
-- A version-1 snapshot still loads unchanged. A version-2 snapshot reloads and
-  rebuilds byte-identically.
+- Version-1 and version-2 snapshots still load unchanged. A version-3 snapshot
+  reloads and rebuilds byte-identically.
 - `probe_markets` subsets map only the probed members' books.
 
 **SDK** (`replay/tests/test_economic_sdk_outcomes.py`):
