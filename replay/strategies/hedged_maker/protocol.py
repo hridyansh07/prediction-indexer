@@ -1,14 +1,15 @@
 """Freeze one evaluation and hand its pool results to the evaluator (HEDGED_MAKER_V1 §6).
 
     python -m replay.strategies.hedged_maker.protocol roster  --split F --spec F --out F
-    python -m replay.strategies.hedged_maker.protocol freeze  --split F --spec F --packages COPY --out DIR
+    python -m replay.strategies.hedged_maker.protocol freeze  --split F --spec F --packages DIR --out DIR
     python -m replay.strategies.hedged_maker.protocol results --split F --protocol F --block B --copy COPY --out DIR
 
 Snapshot hashes exist only once the event packages are built, and every run carries the
-protocol's hash. So the packages are built first, by a light strategy over the ``roster``
-spec. ``freeze`` reads a ``replay.pool fetch`` copy of that submission and writes the
-protocol and one ready spec per block. ``results`` checks a fetched hedged maker
-submission against the protocol and writes the evaluator's --results and --snapshots.
+protocol's hash. So the packages are built first, by submitting a light strategy with the
+``roster`` spec. ``freeze`` reads them from the coordinator's ``packages`` directory, or
+from a ``replay.pool fetch`` copy, and writes the protocol and one ready spec per block.
+``results`` checks a fetched hedged maker submission against the protocol and writes the
+evaluator's --results and --snapshots.
 """
 
 import argparse
@@ -64,19 +65,22 @@ def _copy(copy):
     return json.loads((Path(copy) / "submission.json").read_bytes())
 
 
-def read_packages(copy):
-    """{bundle_id: (package identity, manifest, verified snapshot)} from a fetched submission."""
-    copy, found = Path(copy), {}
-    for row in _copy(copy):
-        bundle, identity = row["bundle_id"], row["package"]
-        require(bundle not in found or found[bundle][0] == identity, f"{bundle}: more than one event package")
-        if bundle in found or not (copy / "events" / identity / packages.MANIFEST).is_file():
-            continue   # no finished job: ``fetch`` copied nothing, and the roster check names it
-        root = copy / "events" / identity
-        manifest = packages.parse((root / packages.MANIFEST).read_bytes(), identity)
-        require(manifest["bundle_id"] == bundle, f"{bundle}: another bundle's event package")
-        found[bundle] = identity, manifest, load_snapshot(root / "context",
-                                                          expected_sha256=manifest["snapshot_sha256"])
+def read_packages(directory, bundles):
+    """{bundle_id: (package identity, manifest, verified snapshot)} for the wanted bundles.
+
+    ``directory`` is a ``fetch`` copy, or the coordinator's own ``packages`` directory,
+    which needs no finished job at all.
+    """
+    directory, found = Path(directory), {}
+    root = directory / "events" if (directory / "submission.json").is_file() else directory
+    for path in sorted(root.glob(f"*/{packages.MANIFEST}")):
+        identity = path.parent.name
+        manifest = packages.parse(path.read_bytes(), identity)
+        bundle = manifest["bundle_id"]
+        if bundle in bundles:
+            require(bundle not in found, f"{bundle}: more than one event package; use a fetched copy")
+            found[bundle] = identity, manifest, load_snapshot(path.parent / "context",
+                                                              expected_sha256=manifest["snapshot_sha256"])
     return found
 
 
@@ -84,7 +88,6 @@ def document(built, bundles, group, *, split_sha256, versions, code):
     """The protocol of a complete roster. ``built`` is ``read_packages`` output."""
     missing = sorted(bundles.keys() - built.keys())
     require(not missing, f"{len(missing)} games have no event package: {', '.join(missing[:5])}")
-    require(built.keys() == bundles.keys(), "packages outside the roster")
     keys = {manifest["build_key"] for _, manifest, _ in built.values()}
     require(len(keys) == 1, "the event packages come from different builds")
     snapshots, identities, intervals = {}, {}, {}
@@ -100,9 +103,9 @@ def document(built, bundles, group, *, split_sha256, versions, code):
                 packages=identities, intervals=intervals)
 
 
-def freeze(spec, copy, games, bundles, out, *, split_sha256, versions, code):
+def freeze(spec, directory, games, bundles, out, *, split_sha256, versions, code):
     """Write protocol.json and spec-<block>.json into a new directory; return the protocol hash."""
-    value = document(read_packages(copy), bundles, maker_group(spec), split_sha256=split_sha256,
+    value = document(read_packages(directory, bundles), bundles, maker_group(spec), split_sha256=split_sha256,
                      versions=versions, code=code)
     payload = encoded(value) + b"\n"
     require(len(payload) <= MAX_METADATA, "protocol budget")

@@ -97,6 +97,18 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(first["builds"], 1)
         pin = self.freeze(spec, self.root / "packages", self.root / "frozen")
         self.assertEqual(self.freeze(spec, self.root / "packages", self.root / "again"), pin)
+        stored = self.root / "pool/packages"
+        self.assertEqual(self.freeze(spec, stored, self.root / "third"), pin)
+        built, = stored.iterdir()
+        manifest = json.loads((built / "package.json").read_bytes()) | dict(build_key="0" * 64)
+        other = self.root / "two"
+        shutil.copytree(stored, other)
+        payload = test_pool.canonical(manifest) + b"\n"
+        rebuilt = other / hashlib.sha256(payload).hexdigest()
+        shutil.copytree(built, rebuilt)
+        (rebuilt / "package.json").write_bytes(payload)
+        with self.assertRaisesRegex(ProtocolError, "more than one event package"):
+            self.freeze(spec, other, self.root / "no")
         with self.assertRaisesRegex(ProtocolError, "1 games have no event package: other"):
             self.freeze(spec, self.root / "packages", self.root / "no", bundles={**self.bundles, "other": "event"})
         with self.assertRaisesRegex(ProtocolError, "not the split's event"):

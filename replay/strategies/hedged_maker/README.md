@@ -50,12 +50,16 @@ game's snapshot. So the event packages come first
 
 1. Fill in [hedged-maker.example.json](../../../configs/corpus/hedged-maker.example.json),
    leaving `<PROTOCOL_SHA256>`. `protocol roster` limits it to the split's games.
-2. `pool submit ... --group coverage` builds the packages; `pool fetch` copies them.
-3. `protocol freeze` writes `protocol.json` and one ready spec per block. It refuses
-   an incomplete roster and uncommitted code.
+2. `pool submit ... --group coverage` queues the builds. The coverage runs themselves
+   are not needed: a worker with `--slots 0 --build-from` only builds.
+3. `protocol freeze --packages` reads the coordinator's `packages` directory, or a
+   `pool fetch` copy of finished coverage runs. It writes `protocol.json` and one ready
+   spec per block. It refuses an incomplete roster, two packages for one game and
+   uncommitted code.
 4. `pool submit spec-development.json --group maker` from the same commit reuses the
-   packages. `pool fetch` it, then `protocol results --block development` writes the
-   evaluator's `results/` and `snapshots.json`.
+   packages; `--priority 1` puts it before leftover coverage jobs. `pool fetch` it, then
+   `protocol results --block development` writes the evaluator's `results/` and
+   `snapshots.json`.
 5. `evaluate`. The held-out block repeats step 4 and needs `--locked-protocol`.
 
 The protocol also pins the code archive, the build key and the maker group. A job
