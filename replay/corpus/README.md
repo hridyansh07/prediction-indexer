@@ -140,7 +140,7 @@ used by another live lease is not replaced, and the rebuild stays private.
 
 Every bundle still preflights every canonical receipt. Only missed windows are
 restored through the existing Python archive-identity checks, then materialized
-in contiguous runs. A nonempty three-window test proves the middle window's
+one at a time. A nonempty three-window test proves the middle window's
 address, receipt pin and all five files are identical when built alone. The
 materializer creates a fresh normalizer per exact window; there is no range
 fallback for the current Producer.
@@ -154,10 +154,10 @@ counts exact derivative and index bytes, evicts unleased LRU entries and
 installs atomically. No eviction is performed by that bundle during its bench;
 other lanes may evict only addresses outside live leases.
 
-Bundles built at the same time prepare a shared window once: a bundle holds
-`building/<key hash>` (flock, taken in window order) for each window it is
-preparing, and one that needs the same window waits and then reads it from the
-cache. Bundles without a common missing window do not wait for each other.
+Bundles built at the same time split the windows they share. Each prepares one
+missing window at a time under `building/<key hash>` (flock), skips windows
+another bundle is preparing, and waits only when nothing else is left; it then
+reads those from the cache.
 
 If an entry cannot fit, the bundle continues with a verified private derivative
 under its work directory. The cache remains within `max_bytes` after admission;

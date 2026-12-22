@@ -59,6 +59,14 @@ Useful options: `--slots` (jobs at a time, default cores minus two), `--cache-gb
 100), `--name`, and `--until-idle`. On the coordinator itself, `--packages-from
 /path/to/pool/packages` uses the stored packages in place of a second copy.
 
+A worker reads ahead: while its slots are busy, `--ahead` more jobs (default 2) fetch their
+event file or send their result, so a slot rarely waits for the network. Jobs fetched
+ahead count as running in `status`. A worker beside the coordinator reads its packages
+directly and fetches nothing. When the cache is full, a fetch waits for a package in use.
+
+Give the build spec a `derivative_cache`. Builders then split the raw windows they share,
+and hash each raw file once instead of once per event.
+
 On the machine with the canonical store, add
 `--build-from SPEC --event-file <replay-event-file binary>` to the same command.
 

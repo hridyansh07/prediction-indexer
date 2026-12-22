@@ -146,6 +146,8 @@ def main(argv=None):
     add = remote("work", "take jobs until stopped")
     add.add_argument("--cache", type=Path, required=True, help="where event files are kept; use a fast local disk")
     add.add_argument("--slots", type=int, default=cpu_slots(), help="jobs at a time (default: cores minus two)")
+    add.add_argument("--ahead", type=int, help="jobs to fetch while the slots are busy "
+                                               "(default: 2, or 0 with --packages-from)")
     add.add_argument("--cache-gb", type=float, default=100, help="most disk to use for event files (default: 100)")
     add.add_argument("--packages-from", type=Path, help="on the coordinator itself: its packages directory, used in place")
     add.add_argument("--build-from", type=Path, metavar="SPEC", help="also build event files, from this corpus spec")
@@ -197,6 +199,7 @@ def main(argv=None):
                 args.cache.mkdir(parents=True, exist_ok=True)
                 builder = Builder(args.build_from, args.event_file, args.cache / "builder.json", args.build_slots)
             worker = Worker(client, args.cache, slots=args.slots, cache_bytes=int(args.cache_gb * 1e9),
+                            ahead=args.ahead if args.ahead is not None else 0 if args.packages_from else 2,
                             local_packages=args.packages_from, builder=builder, log=log)
             print(f"finished {worker.work(args.until_idle)} jobs")
             return 0

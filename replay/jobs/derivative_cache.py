@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 
 from archive.common.durable import fsync_directory, remove_durable, write_json_durable
@@ -217,18 +217,19 @@ class WindowLease:
         return None
 
     @contextmanager
-    def building(self, remotes, producer):
-        """Hold these windows while they are prepared, so bundles built together prepare each only once.
+    def building(self, remote, producer, *, wait=True):
+        """Hold one window while it is prepared; yields False when another bundle holds it and `wait` is off.
 
-        Locks are taken in window order, so two bundles cannot wait for each other, and a
-        dead process releases its own. Never call this while holding the cache lock.
+        Hold one at a time, so bundles cannot wait for each other. A dead process releases its own.
         """
-        with ExitStack() as held:
-            for remote in sorted(remotes, key=lambda remote: remote.window_start_ns):
-                digest = hashlib.sha256(encoded(_key(remote, producer))).hexdigest()
-                handle = held.enter_context(open(self.cache.builds / digest, "a+b"))
-                fcntl.flock(handle, fcntl.LOCK_EX)
-            yield
+        digest = hashlib.sha256(encoded(_key(remote, producer))).hexdigest()
+        with open(self.cache.builds / digest, "a+b") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
 
     def install(self, source, remote, producer, private_root, materializer, scratch):
         key = _key(remote, producer)

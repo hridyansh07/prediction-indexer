@@ -187,12 +187,12 @@ class WindowCacheTests(unittest.TestCase):
 
     def overlapping(self, spans):
         """Build bundles over these window spans at once; return how often each window was materialized."""
-        real, prepared, inside = bundle._materialize, [], []
+        real, prepared, inside = bundle._materialize, [], set()
         together = threading.Event()
 
         def materialize(interval, store, materializer, remotes, *rest):
             prepared.extend((remote.window_start_ns - BASE_NS) // WIDTH for remote in remotes)
-            inside.append(interval)
+            inside.add(threading.get_ident())
             if len(inside) == len(spans):
                 together.set()
             together.wait(timeout=1.5)     # give the others time to start the same work
@@ -221,12 +221,18 @@ class WindowCacheTests(unittest.TestCase):
         self.assertEqual(prepared, [0, 1, 3, 4])
         self.assertTrue(together)
 
+    def test_bundles_split_the_windows_they_share(self):
+        prepared, diagnostics, together = self.overlapping([(0, 4), (0, 4)])
+        self.assertEqual(prepared, [0, 1, 2, 3])
+        self.assertTrue(together)                      # both prepared windows at the same time
+        self.assertEqual(sum(d["misses"] for d in diagnostics), 4)
+
     def test_a_killed_builder_does_not_block_its_windows(self):
         code = ("import os,sys; from replay.jobs.derivative_cache import DerivativeCache\n"
                 "from replay.tests.test_derivative_cache import *\n"
                 "store = LocalObjectStore(sys.argv[2]); cache = DerivativeCache(sys.argv[1], 100000000)\n"
                 "remote = preflight_canonical_window(store, BASE_NS, WINDOW_SECONDS)\n"
-                "with cache.lease() as lease, lease.building([remote], bundle._describe(MATERIALIZER, Path(sys.argv[3]))):\n"
+                "with cache.lease() as lease, lease.building(remote, bundle._describe(MATERIALIZER, Path(sys.argv[3]))):\n"
                 "    os._exit(0)\n")
         subprocess.run([sys.executable, "-c", code, str(self.cache.root), str(self.canonical.root),
                         str(self.root / "child")], check=True, timeout=30)

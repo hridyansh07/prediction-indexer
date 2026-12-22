@@ -1,7 +1,8 @@
 """A worker: asks for a job, gets the event package it needs, runs it, returns the result.
 
-Each slot is one thread running one job process at a time. Nothing here decides
-what to run; a worker can appear, disappear or lose its network at any point.
+Each slot runs one job process at a time. A few extra threads fetch the next event
+files and send results meanwhile, so a slot rarely waits for the network. Nothing here
+decides what to run; a worker can appear, disappear or lose its network at any point.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ FREE_RESERVE_BYTES = 5 * 1024 ** 3
 JOB_SECONDS = 6 * 3600
 
 
+class Abandoned(Exception):
+    """The worker is stopping or the loan went to someone else."""
+
+
 class PackageCache:
     """Downloaded event packages, least recently used out first, up to a byte limit."""
 
@@ -35,7 +40,7 @@ class PackageCache:
         self.root, self.limit, self.client = Path(root), limit_bytes, client
         self.local = Path(local) if local else None
         self.root.mkdir(parents=True, exist_ok=True)
-        self.users, self.locks, self.guard = {}, {}, threading.Lock()
+        self.users, self.locks, self.coming, self.guard = {}, {}, {}, threading.Condition()
 
     def held(self):
         roots = [self.root] + ([self.local] if self.local else [])
@@ -43,7 +48,11 @@ class PackageCache:
                        if SHA256.fullmatch(p.name) and (p / packages.MANIFEST).is_file()})
 
     @contextmanager
-    def use(self, package, expected_bytes):
+    def use(self, package, expected_bytes, wanted=lambda: True):
+        """The package's directory, downloaded if needed and kept until the caller is done.
+
+        A full cache waits for packages in use; `wanted` ends that wait with `Abandoned`.
+        """
         if self.local and (self.local / package / packages.MANIFEST).is_file():   # same machine as the coordinator
             yield self.local / package
             return
@@ -54,32 +63,59 @@ class PackageCache:
             directory = self.root / package
             with lock:
                 if not (directory / packages.MANIFEST).is_file():
-                    self._make_room(expected_bytes)
-                self.client.download_package(package, directory)
+                    self._reserve(package, expected_bytes, wanted)
+                try:
+                    self.client.download_package(package, directory)
+                finally:
+                    with self.guard:
+                        self.coming.pop(package, None)
             os.utime(directory)
             yield directory
         finally:
             with self.guard:
                 self.users[package] -= 1
+                self.guard.notify_all()
 
-    def _make_room(self, needed):
+    def _reserve(self, package, needed, wanted):
         with self.guard:
-            entries = sorted((p for p in self.root.iterdir() if SHA256.fullmatch(p.name)), key=lambda p: p.stat().st_mtime)
-            sizes = {p: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) for p in entries}
-            for path in entries:
-                if (sum(sizes.values()) + needed <= self.limit
-                        and free_bytes(self.root) >= needed + FREE_RESERVE_BYTES):
-                    break
-                if not self.users.get(path.name):
-                    (path / packages.MANIFEST).unlink(missing_ok=True)   # never a half-deleted package that looks whole
-                    shutil.rmtree(path)
-                    del sizes[path]
-            if free_bytes(self.root) < needed + FREE_RESERVE_BYTES:
-                raise OSError("not enough free disk space for this event package")
+            while not self._make_room(package, needed):
+                if not wanted():
+                    raise Abandoned
+                self.guard.wait(1)
+            self.coming[package] = needed
+
+    def _make_room(self, package, needed):
+        """Evict unused packages until this one fits. False: a package in use has to finish first."""
+        entries = sorted((p for p in self.root.iterdir() if SHA256.fullmatch(p.name)), key=lambda p: p.stat().st_mtime)
+        sizes = {p.name: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) for p in entries}
+        needed -= sizes.pop(package, 0)   # an interrupted download resumes
+
+        def fits(limit=self.limit):
+            others = sum(max(size, self.coming.get(name, 0)) for name, size in sizes.items())
+            others += sum(size for name, size in self.coming.items() if name not in sizes)
+            promised = sum(max(0, size - sizes.get(name, 0)) for name, size in self.coming.items())
+            return others + needed <= limit and free_bytes(self.root) >= needed + promised + FREE_RESERVE_BYTES
+
+        for path in entries:
+            if fits():
+                return True
+            if path.name != package and not self.users.get(path.name):
+                (path / packages.MANIFEST).unlink(missing_ok=True)   # never a half-deleted package that looks whole
+                shutil.rmtree(path)
+                del sizes[path.name]
+        if fits():
+            return True
+        if self.coming or any((self.root / name / packages.MANIFEST).is_file() for name in sizes):
+            return False
+        if not fits(limit=float("inf")):   # alone, a package may exceed the limit but not the disk
+            raise OSError("not enough free disk space for this event package")
+        return True
 
 
 class Worker:
-    def __init__(self, client, cache_root, *, slots, cache_bytes, local_packages=None, builder=None, log=print,
+    """`slots` replay jobs run at once; `ahead` more may be fetching their event file or sending their result."""
+
+    def __init__(self, client, cache_root, *, slots, cache_bytes, ahead=0, local_packages=None, builder=None, log=print,
                  idle_seconds=IDLE_SECONDS, renew_seconds=None):
         self.client, self.root, self.slots, self.builder, self.log = client, Path(cache_root), slots, builder, log
         self.idle_seconds, self.renew_seconds = idle_seconds, renew_seconds
@@ -92,6 +128,18 @@ class Worker:
         client.log = log
         self.stopping, self.code_lock = client.stop, threading.Lock()
         self.finished = 0
+        self.ahead, self.turns = ahead, threading.BoundedSemaphore(max(1, slots))
+
+    @contextmanager
+    def turn(self, wanted):
+        """One of the `slots` places for a running job."""
+        while not self.turns.acquire(timeout=0.5):
+            if not wanted():
+                raise Abandoned
+        try:
+            yield
+        finally:
+            self.turns.release()
 
     def code(self, name):
         with self.code_lock:
@@ -162,7 +210,9 @@ class Worker:
                                       held, log_path)
                 marker = packages.MANIFEST
             else:
-                with self.cache.use(document["package"], loan["package_bytes"]) as package:
+                wanted = lambda: held.is_set() and not self.stopping.is_set()
+                with self.cache.use(document["package"], loan["package_bytes"], wanted) as package, self.turn(wanted):
+                    started = time.monotonic()   # the job's own time, not its download or its wait
                     error = self._execute(*codes.child(tree, "replay.pool.job", "run", package, work / "job.json", output),
                                           held, log_path)
                 marker = RESULT
@@ -179,6 +229,8 @@ class Worker:
                 self.client.call("complete", lease=lease, seconds=seconds)
                 self.finished += 1
                 self.log(f"finished: {label} in {seconds}s")
+        except Abandoned:
+            self.log(f"stopped: {label}")
         except Exception as error:
             self.log(f"FAILED: {label}: {type(error).__name__}: {error}")
             try:
@@ -212,7 +264,7 @@ class Worker:
             self.stopping.wait(self.idle_seconds)
 
     def work(self, until_idle=False):
-        kinds = ["replay"] * self.slots + (["build"] * self.builder.slots if self.builder else [])
+        kinds = ["replay"] * (self.slots and self.slots + self.ahead) + (["build"] * self.builder.slots if self.builder else [])
         threads = [threading.Thread(target=self._slot, args=(kind, until_idle), daemon=True) for kind in kinds]
         for thread in threads:
             thread.start()

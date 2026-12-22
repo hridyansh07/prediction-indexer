@@ -21,7 +21,7 @@ from replay.pool.coordinator import Coordinator, make_server
 from replay.pool.job import RESULT, job_id
 from replay.pool.queue import LEASE_SECONDS
 from replay.pool.wire import PoolError, RequestGuard, canonical, digest, load_token, create_token, safe_path, sign_request
-from replay.pool.worker import PackageCache, Worker, status_text
+from replay.pool.worker import Abandoned, PackageCache, Worker, status_text
 from replay.strategies import load_entrypoint
 from replay.tests.test_event_file import drive, tree, write_event_file
 
@@ -653,6 +653,80 @@ class PoolTests(unittest.TestCase):
             with cache.use(package, 1500) as directory:
                 self.assertEqual(packages.verify(directory, package)["bundle_id"], self.bundle)
         self.assertEqual(cache.held(), sorted(["a" * 64, package]))
+
+    def test_the_next_event_file_arrives_while_the_current_job_runs(self):
+        names, events, lock = ["a" * 64, "b" * 64, "c" * 64], [], threading.Lock()
+        second = threading.Event()
+
+        def note(*event):
+            with lock:
+                events.append(event)
+
+        class Pool:
+            stop, log, left = threading.Event(), None, list(names)
+
+            def call(self, method, **value):
+                if method != "claim":
+                    return {"held": True}
+                with lock:
+                    name = self.left.pop(0) if self.left else None
+                return {"job": name and {"lease": name, "code": "x", "package": name, "package_bytes": 10,
+                                         "lease_seconds": 60, "document": {"kind": "replay", "bundle_id": name[0],
+                                                                           "package": name}}}
+
+            def download_package(self, name, directory):
+                directory.mkdir()
+                (directory / packages.MANIFEST).write_bytes(b"x")
+                note("arrived", name)
+                if name == names[1]:
+                    second.set()
+
+            def upload(self, lease, output, marker):
+                note("uploaded", lease)
+
+        running, overlapped = [], []
+
+        def execute(argv, environment, held, log_path):
+            running.append(1)
+            self.assertEqual(len(running), 1)          # one slot runs one job, however much is fetched ahead
+            overlapped.append(second.wait(5))
+            running.pop()
+
+        with patch("replay.pool.worker.FREE_RESERVE_BYTES", 0):
+            worker = Worker(Pool(), self.root / "ahead", slots=1, ahead=1, cache_bytes=10**6, log=self.lines.append)
+            worker.code, worker._execute = lambda name: self.root, execute
+            self.assertEqual(worker.work(until_idle=True), 3, self.lines)
+        self.assertEqual(overlapped, [True] * 3)       # the second file came during the first job
+        self.assertEqual(sorted(e[1] for e in events if e[0] == "uploaded"), names)
+
+    def test_a_full_cache_waits_for_a_package_in_use_instead_of_failing(self):
+        first, second, third = "a" * 64, "b" * 64, "c" * 64
+
+        class Files:
+            def download_package(self, name, directory):
+                directory.mkdir()
+                (directory / packages.MANIFEST).write_bytes(b"x" * 1000)
+
+        cache, order = PackageCache(self.root / "full", 1500, Files()), []
+
+        def take(name):
+            with cache.use(name, 1000):
+                order.append(name)
+
+        with patch("replay.pool.worker.FREE_RESERVE_BYTES", 0):
+            with cache.use(first, 1000):
+                threads = [threading.Thread(target=take, args=(name,)) for name in (second, third)]
+                [t.start() for t in threads]
+                threading.Event().wait(0.3)
+                self.assertEqual(order, [])
+            [t.join(10) for t in threads]
+            self.assertEqual(sorted(order), [second, third])
+            self.assertEqual(len(cache.held()), 1)     # never more than the limit
+            with cache.use(first, 1000), self.assertRaises(Abandoned):
+                with cache.use(second, 1000, wanted=lambda: False):
+                    self.fail("an unwanted job got its package")
+            with patch("replay.pool.worker.free_bytes", return_value=10), self.assertRaisesRegex(OSError, "free disk"):
+                take(third)                            # nothing to wait for: say so
 
     def test_job_identity_ignores_code_and_follows_versions(self):
         self.ready([self.groups[1]])
