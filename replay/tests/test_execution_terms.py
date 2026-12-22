@@ -42,7 +42,8 @@ class ExecutionTermsTests(unittest.TestCase):
             snapshot = prepare(policy, root, universe=lambda *_: detail(),
                                outcomes=lambda _: delay_document())
             self.assertEqual(snapshot, load_snapshot(root))
-            self.assertEqual(snapshot["version"], 2)
+            self.assertEqual(snapshot["version"], 3)
+            self.assertEqual(snapshot["outcomes"]["document"]["version"], 2)
             legs = (("polymarket:123", "outcome"),
                     ("polymarket:987", "outcome"), ("kalshi:series", "complement"))
             for time, expected in ((99, (None, None, None)),

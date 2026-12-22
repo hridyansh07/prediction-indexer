@@ -71,11 +71,12 @@ class Ledger:
         if updated != 1:
             raise RuntimeError(f"ledger row for {bundle_id} is not running")
 
-    def summary(self, corpus_key):
+    def summary(self, corpus_key, bundle_id=None):
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                "SELECT state, COUNT(*) AS n, SUM(seconds) AS s FROM runs WHERE corpus_key = ? GROUP BY state",
-                (corpus_key,)).fetchall()
+                "SELECT state, COUNT(*) AS n, SUM(seconds) AS s FROM runs WHERE corpus_key = ? "
+                "AND (? IS NULL OR bundle_id = ?) GROUP BY state",
+                (corpus_key, bundle_id, bundle_id)).fetchall()
         return {row["state"]: {"bundles": row["n"], "seconds": row["s"] or 0.0} for row in rows}
 
     def get_meta(self, key):

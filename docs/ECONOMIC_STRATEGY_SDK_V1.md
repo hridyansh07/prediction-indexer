@@ -888,7 +888,8 @@ Policy 2 semantics:
 
 ## 12. Open items
 
-Outcome masks are available through `outcome_scope` and context.json version 2;
+Outcome masks are available through `outcome_scope` and context.json version 2 or later
+(`prepare` writes version 3);
 see [OUTCOME_MASKS_V1.md](OUTCOME_MASKS_V1.md). Mask-dependent strategy manifests
 must record `settlement_model: "normal_resolution_only"` and the outcomes provider.
 Structural strategies remain a separate implementation.
@@ -1225,7 +1226,8 @@ delayed decisions and per-leg arrivals. Strategy rollout and production settings
 remain outside this mechanism. The upstream
 [offline migration contract](specs/UNIVERSE_MIGRATIONS_V1.md) governs storage:
 execution terms start at Universe schema v8, with outcomes document version 2.
-Snapshot versions and outcomes-v1 compatibility are unchanged.
+Snapshots are written at version 3; versions 1 and 2 still load, and outcomes-v1
+compatibility is unchanged.
 
 `FillPolicy.probes` is absent by default. When present, its closed version-1
 policy names declared sizings, confirmation and arrival milliseconds, sequencing

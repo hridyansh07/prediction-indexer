@@ -1,6 +1,7 @@
-"""Outcome warm-up and preparation using exported configuration only."""
+"""Preparation from an exported Universe URL (with outcome warm-up) or a targeter bundle index."""
 
 from collections import Counter
+import os
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -56,21 +57,45 @@ def warm_outcomes(source, bundle_id, *, client, timeout, clock=time.monotonic):
     return attempts
 
 
+def _index_source(index, bundle_id, environ):
+    """Resolve the bundle before any output exists; an absent bundle is invalid input."""
+    from replay.targeter_index import IndexedUniverse
+    if (os.environ if environ is None else environ).get('UNIVERSE_BASE_URL'):
+        raise ValueError('--index and UNIVERSE_BASE_URL are mutually exclusive')
+    source = IndexedUniverse(index)
+    try:
+        event = source.index.event_entry(bundle_id)
+    except KeyError:
+        raise ValueError('bundle is absent from the targeter index') from None
+    return source, {'kind': 'targeter_index', 'index_sha256': source.index.index_sha256,
+                    'event_id': event['event_id'], 'event_file_sha256': event['file_sha256'],
+                    'event_input_sha256': event['input_sha256']}
+
+
 def prepare_context(config_path, output, *, warm_timeout_s=120, allow_outcomes_unavailable=False,
-                    warm_client=None, environ=None, prepare_fn=prepare, source_factory=universe_from_environment):
+                    warm_client=None, environ=None, prepare_fn=prepare, source_factory=universe_from_environment,
+                    index=None):
     config = read_json(config_path)
     validate_config(config)
     positive(warm_timeout_s)
     if warm_timeout_s > 600:
         raise ValueError('warm timeout exceeds 600 seconds')
-    # No dotenv path reaches the existing CLI helper.
-    source = source_factory(env_file=None, environ=environ)
+    if index is None:
+        # No dotenv path reaches the existing CLI helper.
+        source = source_factory(env_file=None, environ=environ)
+        report = {'version': 1, 'universe_base_url_set': True, 'warm_up': []}
+        failure = 'Universe preparation failed'
+    else:
+        # Version 2 names its source; it has no URL and nothing to warm up.
+        source, evidence = _index_source(index, config['bundle_id'], environ)
+        report = {'version': 2, 'source': evidence}
+        failure = 'targeter index preparation failed'
     root = create_output(output)
-    report = {'version': 1, 'config_sha256': digest(config), 'snapshot_sha256': None,
-              'universe_base_url_set': True, 'warm_up': [], 'outcomes': None,
-              'scope_outcome_books': [], 'error': None}
+    report.update({'config_sha256': digest(config), 'snapshot_sha256': None, 'outcomes': None,
+                   'scope_outcome_books': [], 'error': None})
     try:
-        report['warm_up'] = warm_outcomes(source, config['bundle_id'], client=warm_client or WarmClient(), timeout=warm_timeout_s)
+        if index is None:
+            report['warm_up'] = warm_outcomes(source, config['bundle_id'], client=warm_client or WarmClient(), timeout=warm_timeout_s)
         prepare_fn(config, root, universe=source)
         receipt = read_json(root / 'receipt.json')
         snapshot = load_snapshot(root, expected_sha256=receipt['snapshot_sha256'])
@@ -86,8 +111,10 @@ def prepare_context(config_path, output, *, warm_timeout_s=120, allow_outcomes_u
         else:
             code = 0
     except Exception as error:
-        report['error'] = {'type': type(error).__name__, 'message': 'Universe preparation failed'}
+        # Index errors are local and name the failed check; transport errors can contain URLs.
+        report['error'] = {'type': type(error).__name__,
+                           'message': failure if index is None else str(error)[:2048]}
         write_json(root / 'bench_prepare.json', report)
-        raise PreparationEnvironmentError('Universe preparation failed (' + type(error).__name__ + ')') from None
+        raise PreparationEnvironmentError(failure + ' (' + type(error).__name__ + ')') from None
     write_json(root / 'bench_prepare.json', report)
     return code, report

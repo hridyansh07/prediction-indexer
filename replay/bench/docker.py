@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import time
 import uuid
@@ -77,6 +78,10 @@ def run_bench(spec_path, output, *, keep_image=False, prune_build_cache=False, l
     code, started = 3, time.monotonic()
     runner, redis = resource + '-runner', resource + '-redis'
     owner = resource
+    # The publisher snapshots one compressed window (gigabytes for a US-sports weekend)
+    # into TMPDIR. A sibling of the output keeps it on disk, visible to the same daemon,
+    # and out of the retained evidence.
+    scratch, owned_scratch = root.with_name('.' + resource + '-scratch'), False
     interrupted = []   # re-raised after cleanup and evidence, so a caller stops instead of reading exit 3
     def record(error):
         failures.append(error_document(error))
@@ -132,10 +137,13 @@ def run_bench(spec_path, output, *, keep_image=False, prune_build_cache=False, l
                 '--user', str(os.getuid()) + ':' + str(os.getgid()),
                 '--tmpfs', '/tmp:rw,nosuid,noexec,size=1g', '--entrypoint', 'python',
                 # A fixed literal, not a forwarded host value: failed participants leave failure.json.
-                '--env', 'REPLAY_PARTICIPANT_DIAGNOSTICS=1']
+                '--env', 'REPLAY_PARTICIPANT_DIAGNOSTICS=1', '--env', 'TMPDIR=/scratch']
         if os.environ.get('REPLAY_FEE_CROSSCHECK') == '1':
             args += ['--env', 'REPLAY_FEE_CROSSCHECK=1']
+        scratch.mkdir(mode=0o700)   # exclusive: never adopt an existing directory
+        owned_scratch = True
         args += _mount(root, '/bench', readonly=False)
+        args += _mount(scratch, '/scratch', readonly=False)
         args += _mount(Path(spec['context_directory']).resolve(), '/bench/context')
         if spec.get('game_state_path') is not None:
             args += _mount(Path(spec['game_state_path']).resolve(), '/bench/game_state.json')
@@ -181,6 +189,11 @@ def run_bench(spec_path, output, *, keep_image=False, prune_build_cache=False, l
                 record(error)
             try:
                 docker.run(['rm', '--force', container])
+            except (Exception, KeyboardInterrupt) as error:
+                record(error)
+        if owned_scratch:
+            try:
+                shutil.rmtree(scratch)
             except (Exception, KeyboardInterrupt) as error:
                 record(error)
         if owned_network and ownership('network', resource):

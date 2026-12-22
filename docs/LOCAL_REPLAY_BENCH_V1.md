@@ -1,8 +1,9 @@
 # Local replay bench V1
 
 Status: **implemented.** `replay.bench` provides the V1 command surface.
-Offline contracts and retained-input Docker runs are verified; fresh Universe
-preparation still requires an operator-provided exported endpoint.
+Offline contracts and retained-input Docker runs are verified. Preparation reads
+either an operator-provided exported Universe endpoint or a local
+[targeter bundle index](specs/TARGETER_BUNDLE_INDEX_V1.md), which needs no server.
 
 The local replay bench is a reusable, agent-agnostic workflow for preparing a
 pinned bundle context, running one or more replay strategy groups over it in a
@@ -40,7 +41,7 @@ Out of scope:
 - anything that reads `.env`, keys or credentials;
 - infrastructure identifiers. This repository is public. How a private Universe
   is reached (a port forward, a VPN) is the operator's concern; the bench only
-  reads an exported `UNIVERSE_BASE_URL`.
+  reads an exported `UNIVERSE_BASE_URL`, or the index directory given to `--index`.
 
 ## 2. Package and entry points
 
@@ -70,7 +71,7 @@ Exit codes are the same for every command:
    - Nothing is overwritten, cleaned or deleted inside output directories.
    - A failed attempt keeps its directory and logs.
 2. **No secrets.**
-   - Preparation reads only an exported `UNIVERSE_BASE_URL`. Call
+   - Preparation reads only an exported `UNIVERSE_BASE_URL` or `--index`. Call
      `universe_from_environment(env_file=None)`; never parse a dotenv file.
    - The URL value is never logged or written; record only that it was set.
    - No credentials are passed into containers.
@@ -104,12 +105,15 @@ Exit codes are the same for every command:
 
 ## 4. Commands
 
-### 4.1 `prepare CONFIG OUT_DIR [--warm-timeout-s 120] [--allow-outcomes-unavailable]`
+### 4.1 `prepare CONFIG OUT_DIR [--warm-timeout-s 120] [--allow-outcomes-unavailable] [--index INDEX]`
 
 1. Validate `CONFIG` with the existing closed preparation configuration
    ([STRATEGY_PREPARATION_V1.md](STRATEGY_PREPARATION_V1.md)).
-2. Require an exported `UNIVERSE_BASE_URL`.
-3. Warm up the Universe outcomes endpoint for the config's `bundle_id`:
+2. Choose the source: `--index INDEX`, a committed targeter bundle index, or
+   otherwise a required exported `UNIVERSE_BASE_URL`. Giving both is refused, as is
+   a bundle the index does not hold; both exit 1 before `OUT_DIR` is created.
+3. For a URL only, warm up the Universe outcomes endpoint for the config's
+   `bundle_id`. An index is local files and has nothing to warm up:
    - `GET /v1/bundles/{bundle_id}/outcomes`, with a generous timeout and up to
      2 retries;
    - record the status codes and durations.
@@ -123,11 +127,19 @@ Exit codes are the same for every command:
    - keep the directory;
    - pass only with `--allow-outcomes-unavailable`.
 6. Write `OUT_DIR/bench_prepare.json` with:
+   - `version`: 1 for a URL, 2 for an index. Each shape is closed;
    - the config sha256;
    - the snapshot sha256;
-   - warm-up timings;
+   - version 1: `universe_base_url_set` and the `warm_up` timings;
+   - version 2: `source`, with `kind: "targeter_index"`, `index_sha256` (of
+     `index.json`), `event_id`, `event_file_sha256` and `event_input_sha256`. The
+     index path is not recorded;
    - the outcomes provider status;
    - per-scope outcome-book status counts.
+
+   The snapshot itself is the same for both sources: an index rebuilds the
+   Universe API bodies exactly, so evidence and outcomes keep
+   `provider: "universe"`. Only `bench_prepare.json` says where they were read.
 
 ### 4.2 `compare-context A B [--expect-only outcomes,scopes.outcome_books]`
 
@@ -193,11 +205,14 @@ Supply that selected directory as `fee_catalog_directory`, not `OUT_DIR`.
 3. Create a run network. Start Redis ≥ 8.2 with `--maxmemory`, `noeviction`,
    no persistence, and the configured memory.
 4. Start the runner container on that network:
-   - every mount from `mounts` is read-only, plus a single writable mount for
-     `OUT_DIR`;
+   - every mount from `mounts` is read-only. The only writable mounts are
+     `OUT_DIR` and `/scratch`, a disposable directory beside `OUT_DIR` that is
+     removed with the containers. The publisher copies one whole compressed
+     window there at a time, so the disk holding `OUT_DIR` needs room for the
+     largest window (about 2.1 GB for a December 2026 US-sports window);
    - the entrypoint is `python -m replay.bench.inside /bench/spec.resolved.json`;
-   - the one environment variable is the literal `REPLAY_PARTICIPANT_DIAGNOSTICS=1`,
-     so a failed strategy participant writes
+   - the environment holds only literals: `TMPDIR=/scratch`, and
+     `REPLAY_PARTICIPANT_DIAGNOSTICS=1`, so a failed strategy participant writes
      `OUT_DIR/run/<attempt>/<group>/failure.json` (exit code, cause chain, and
      traceback, capped at 16 KiB). Container logs don't show participant output,
      because the supervisor discards child stderr.

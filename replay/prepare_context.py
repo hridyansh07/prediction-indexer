@@ -1,4 +1,4 @@
-"""Local preparation CLI; UNIVERSE_BASE_URL maps to UniverseHTTP only."""
+"""Local preparation CLI: UNIVERSE_BASE_URL maps to UniverseHTTP; --index to a targeter bundle index."""
 
 import argparse
 import os
@@ -56,9 +56,17 @@ def main(argv=None):
     parser.add_argument("config", type=Path)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--index", type=Path, help="a committed targeter bundle index; replaces UNIVERSE_BASE_URL")
     args = parser.parse_args(argv)
     try:
-        source = universe_from_environment(env_file=args.env_file)
+        if args.index is not None:
+            if os.environ.get("UNIVERSE_BASE_URL"):
+                raise ValueError("--index and UNIVERSE_BASE_URL are mutually exclusive")
+            from replay.targeter_index import IndexedUniverse
+
+            source = IndexedUniverse(args.index)
+        else:
+            source = universe_from_environment(env_file=args.env_file)
         with args.config.open("rb") as stream:
             config = decode(stream.read(MAX_BYTES + 1), MAX_BYTES)
         prepare(config, args.directory, universe=source)

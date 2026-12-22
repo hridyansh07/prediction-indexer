@@ -658,6 +658,7 @@ class LegacyBytesTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((h.output / "probes.ndjson").read_bytes()).hexdigest(),
                          "f26f5060f2ad6bc37cf2df4aab40fe2816519baeb4c403c40d7b1eaf739a6900")
 
+    @patch("replay.preparation.SNAPSHOT_VERSION", 2)
     def test_every_old_policy_output_matches_the_dependency_base_bytes(self):
         # Recorded independently from 902871166496aa130fc493685112ba947a08f5e1,
         # before production changes. Hash every output, including receipts and

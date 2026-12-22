@@ -37,14 +37,14 @@ def _relations(analysis):
 
 
 class LeagueClaimProjectionTests(LeagueTestCase):
-    def _projected(self, bundle):
-        analysis, report, events, markets = self._report(bundle)
+    def _projected(self, bundle, polymarket_events=None):
+        analysis, report, events, markets = self._report(bundle, polymarket_events)
         projection = project_market_universe(
             report, catalog_events=events, catalog_markets=markets
         )
         return analysis, projection
 
-    def _report(self, bundle):
+    def _report(self, bundle, polymarket_events=None):
         analysis = derive_bundle_relationships(bundle)
         report = _selection_report(R1, G1)
         candidate = report["candidates"][0]
@@ -92,7 +92,19 @@ class LeagueClaimProjectionTests(LeagueTestCase):
                 for venue in ("kalshi", "polymarket", "limitless")
             },
         }
-        events = [event.as_record() for event in bundle.events]
+        # The catalogue holds the adapters' records, written before matching
+        # renamed non-reference league events' teams to the reference names.
+        raw = {
+            (event.venue, event.venue_event_id): event
+            for event in self.polymarket(polymarket_events).events
+        }
+        events = [
+            replace(
+                raw.get((event.venue, event.venue_event_id), event),
+                ties_possible=event.ties_possible,
+            ).as_record()
+            for event in bundle.events
+        ]
         markets = [market.as_record() for market in bundle.markets]
         return analysis, report, events, markets
 
@@ -132,11 +144,11 @@ class LeagueClaimProjectionTests(LeagueTestCase):
         return replace(
             bundle,
             events=tuple(replace(item, ties_possible=True) for item in bundle.events),
-        )
+        ), [event]
 
     def test_a_tie_possible_league_run_projects_without_an_evidence_conflict(self):
-        bundle = self._tie_possible_bundle()
-        analysis, projection = self._projected(bundle)
+        bundle, polymarket_events = self._tie_possible_bundle()
+        analysis, projection = self._projected(bundle, polymarket_events)
         relation = {
             (left, right): kind for left, right, kind in _relations(analysis)
         }
@@ -147,6 +159,28 @@ class LeagueClaimProjectionTests(LeagueTestCase):
         except MarketProjectionError as error:
             self.fail(f"Universe refused a correctly recorded league run: {error}")
         self.assertEqual(claims["relation_shortfall"], 0)
+
+    def test_a_venue_listing_the_teams_in_the_other_order_rebuilds_the_same_relations(self):
+        """Team-name variants follow each venue event's own team order.
+
+        Live case: Polymarket listed Cincinnati first and Kalshi's event Clemson
+        first; the rebuild paired Cincinnati's moneyline with Clemson's token.
+        """
+        event = polymarket_event()
+        event["teams"] = list(reversed(event["teams"]))
+        event["title"] = "Hornets vs. Trail Blazers"
+        (bundle,) = self.bundle(polymarket=self.polymarket([event]))[0]
+        venues = {item.venue: item.participants for item in bundle.events}
+        self.assertNotEqual(venues["kalshi"][0], venues["polymarket"][0])
+        analysis, projection = self._projected(bundle, [event])
+        rebuilt = rebuild_bundle(
+            projection["events"][0], projection["venue_events"], projection["venue_markets"]
+        )
+        self.assertEqual(_relations(derive_bundle_relationships(rebuilt)), _relations(analysis))
+        try:
+            project_claims(projection)
+        except MarketProjectionError as error:
+            self.fail(f"Universe refused a correctly recorded league run: {error}")
 
     def test_a_league_run_projects_claims_without_an_evidence_conflict(self):
         (bundle,) = self.bundle()[0]

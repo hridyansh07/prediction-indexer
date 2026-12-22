@@ -137,11 +137,23 @@ implicit 1−p ladder, economic complement projection, or fee inference is perfo
 
 ## Snapshot and stage-2 consumption contract
 
-`context.json` is closed schema version 2 with:
+`prepare` writes `context.json` using closed schema version 3. It validates each
+complete selection detail, including `context.relationships`, and checks repeated
+reads of the same run for equality before dropping that field from the copy it
+retains. The source detail and Targeter index keep the full list. Each occurrence
+still pins the source and origin reports by SHA-256.
+
+Pairwise relationships can cost 3–5 MB per occurrence for US points games.
+Repeating them across a game can exceed the 64 MiB snapshot limit. Replay uses
+the outcome document instead: for claims in the same space, `analysis.masks.relationship`
+can derive the relation from their outcome sets. If outcomes are unavailable,
+the existing unavailable statuses still apply.
+
+Version 3 contains:
 
 - `config`: the full pinned configuration above;
 - `evidence`: one `{provider: "universe"|"targeter", detail: <selection-detail>}`
-  per occurrence, including full context, relationships, source and origin hashes;
+  per occurrence, with exactly `detail.context.relationships` omitted;
 - `plans`: ordered union of native Replay book plans with caller-specified
   `lane`, `venue`, `price_scale`, and `quantity_scale`;
 - `scopes`: ordered half-open expectation intervals. Each contains `start_ns`,
@@ -178,13 +190,15 @@ copied during the hook (`replay.strategies.bundle_coverage.strategy` keeps a det
 `receipt.json` (version 1) is the commit marker, written last after fsync/rename
 of context. It records `snapshot_sha256` over exact file bytes,
 `snapshot_byte_length`, and `config_sha256` over canonical UTF-8 JSON (sorted keys,
-compact separators, no ASCII escaping). `context_sha256` uses the same canonical
-encoding for the historical context, matching Universe's context hashing.
+compact separators, no ASCII escaping). `context_sha256` hashes the context as
+stored using that same canonical encoding. In version 3 this excludes
+`relationships`, so the digest differs from Universe's full-context digest.
 `load_snapshot` verifies hashes and the closed schema and independently resolves
 the evidence again, rejecting altered plans/scopes even with a rehashed receipt.
-It accepts legacy version-1 snapshots without outcomes fields, rebuilding their
-original shape, and version-2 snapshots with strictly validated identities and
-book mappings. It returns deeply immutable mappings/tuples. For an externally
+It rebuilds versions 1 and 2 in their original shapes, both requiring the full
+context including `relationships`. Version 1 lacks `outcomes` and `outcome_books`;
+versions 2 and 3 require both. Version 3 rejects `relationships` even if empty.
+The loader returns deeply immutable mappings/tuples. For an externally
 pinned identity,
 pass `expected_sha256`; a colocated receipt alone is not an authenticity signature.
 
@@ -192,8 +206,8 @@ Outcomes documents may be version 1 or version 2. Version 2 requires the closed
 `execution_terms` object on every market, with `observed` or `unavailable`
 status, strictly ordered UTC change points and nullable nonnegative integer
 `taker_delay_ms`. Consecutive equal values are rejected. Version 1 is preserved
-verbatim and supplies unavailable execution terms. The snapshot and receipt
-versions remain unchanged; see
+verbatim and supplies unavailable execution terms. Outcome document versions
+are independent of snapshot and receipt versions; see
 [`EXECUTION_DELAY_V1.md`](specs/EXECUTION_DELAY_V1.md).
 
 The same directory/config loads without source calls. Changed config fails; a
@@ -205,10 +219,11 @@ snapshot but must not silently refresh it or share a mutable cache.
 
 ## Bounds and verification
 
-Limits: 8 MiB each config, HTTP body, context, manifest, stored/decoded report;
-8 MiB aggregate retained evidence; 128 intervals; 4096 markets per context;
+Limits: 8 MiB each config, HTTP body, full source detail, fallback manifest and
+stored/decoded fallback report; 64 MiB aggregate retained evidence after projection;
+128 intervals; 4096 markets per context;
 8192 native books per scope and union plan; 4096 derivative pins; 256 archive receipts and 16384
-receipt objects. The final serialized snapshot must also fit 8 MiB. Resource
+receipt objects. The final serialized snapshot must also fit 64 MiB. Resource
 exhaustion fails closed. HTTP has no redirects/retries, a 0–60 second finite
 socket timeout (exclusive lower bound), and a checked response deadline (one
 blocking read may extend it by the socket timeout). Cloud transport limits remain
@@ -237,6 +252,10 @@ duplicate or invalid values fail before requesting evidence; values are not logg
   --env-file /absolute/project/.env
 ```
 
-This invokes the same `UniverseHTTP` for selections and outcomes and the existing
+`--index INDEX` replaces the endpoint with a committed
+[targeter bundle index](specs/TARGETER_BUNDLE_INDEX_V1.md); an exported
+`UNIVERSE_BASE_URL` alongside it is refused.
+
+Without `--index`, this invokes the same `UniverseHTTP` for selections and outcomes and the existing
 strict preparation writer/reader. No archive fallback is selected implicitly.
 Offline replay consumes the pinned context; it does not load this setting.
