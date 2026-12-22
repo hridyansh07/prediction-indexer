@@ -20,6 +20,7 @@ from replay.pool.wire import PoolError, canonical, digest
 LEASE_SECONDS = 120
 MAX_FAILURES, MAX_LOSSES = 2, 5
 FINAL = {"SUCCESS": "done", "EXCLUDED": "excluded", "GAME_STATE_UNAVAILABLE": "game_state_unavailable"}
+EVENT_INPUT = "json_extract(document, '$.event_input_sha256') event_input"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packages (package TEXT PRIMARY KEY, bundle_id TEXT NOT NULL, build_key TEXT NOT NULL,
   event_input TEXT NOT NULL, needs TEXT NOT NULL, bytes INTEGER NOT NULL, created REAL NOT NULL);
@@ -39,6 +40,15 @@ CREATE TABLE IF NOT EXISTS leases (lease TEXT PRIMARY KEY, job TEXT NOT NULL, wo
 CREATE INDEX IF NOT EXISTS leases_state ON leases (state, job);
 CREATE TABLE IF NOT EXISTS workers (worker TEXT PRIMARY KEY, info TEXT NOT NULL, seen REAL NOT NULL);
 """
+
+
+def can_take(info, row):
+    """Whether a worker that described itself with `info` is able to do this job at all."""
+    if info["environment"] != row["environment"]:
+        return False
+    if row["kind"] == "replay":
+        return bool(info["slots"])
+    return info["build_key"] == row["build_key"] and row["event_input"] in info.get("events", ())
 
 
 class Queue:
@@ -158,22 +168,23 @@ class Queue:
                             " seen = excluded.seen", (worker, canonical(info).decode(), now))
             others = [json.loads(r["info"]) for r in self._all(
                 "SELECT info FROM workers WHERE worker != ? AND seen > ?", worker, now - 600)]
-            # Prefer a second opinion from another machine, but only one that could take this job.
-            elsewhere = (any(o["build_key"] == info["build_key"] for o in others) if info["kind"] == "build" else
-                         any(o["slots"] and o["environment"] == info["environment"] for o in others))
             cached = set(info["packages"])
             busy = {r["package"]: r["n"] for r in self._all(
                 "SELECT j.package, count(*) n FROM leases l JOIN jobs j USING (job) WHERE l.state = 'active'"
                 " AND l.worker != ? GROUP BY j.package", worker)}
             failed_here = {r["job"] for r in self._all(
-                "SELECT job FROM leases WHERE worker = ? AND state = 'failed'", worker)} if elsewhere else set()
+                "SELECT job FROM leases WHERE worker = ? AND state = 'failed'", worker)}
             best, best_rank = None, None
             for row in self._all(
-                    "SELECT rowid, job, kind, package, build_key, priority, state, recheck, worker FROM jobs j WHERE kind = ? AND environment = ? AND (state = 'queued' OR recheck = 1"
+                    f"SELECT rowid, job, kind, package, build_key, environment, {EVENT_INPUT}, priority, state, recheck, worker"
+                    " FROM jobs j WHERE kind = ? AND environment = ? AND (state = 'queued' OR recheck = 1"
                     " AND state IN ('done','excluded','game_state_unavailable') AND NOT EXISTS (SELECT 1 FROM leases l"
                     " WHERE l.job = j.job AND l.state IN ('active','verifying')))", info["kind"], info["environment"]):
-                if (row["job"] in failed_here or row["kind"] == "build" and row["build_key"] != info["build_key"]
-                        or row["recheck"] and elsewhere and row["worker"] == worker):
+                if row["kind"] == "build" and not can_take(info, row):
+                    continue
+                # Prefer a second opinion from another machine, but only one that could take this job.
+                if ((row["job"] in failed_here or row["recheck"] and row["worker"] == worker)
+                        and any(can_take(other, row) for other in others)):
                     continue
                 rank = (-row["priority"], row["package"] not in cached, busy.get(row["package"], 0), row["rowid"])
                 if best is None or rank < best_rank:
@@ -310,10 +321,16 @@ class Queue:
                     "running": self._one("SELECT count(*) n FROM leases WHERE worker = ? AND state = 'active'",
                                          r["worker"])["n"]} for r in self._all("SELECT * FROM workers ORDER BY worker")]
         for row in workers:
-            row["packages"] = len(row["packages"])
-        needed = self._all("SELECT DISTINCT kind, environment, build_key FROM jobs WHERE state = 'queued'")
+            row["packages"], row["events"] = len(row["packages"]), len(row.get("events", ()))
+        live = [json.loads(r["info"]) for r in self._all("SELECT info FROM workers WHERE seen > ?", now - LEASE_SECONDS)]
+        stuck = {}
+        for row in self._all(f"SELECT kind, environment, build_key, {EVENT_INPUT} FROM jobs WHERE state = 'queued'"):
+            if not any(can_take(info, row) for info in live):
+                need = (row["kind"], row["environment"], row["build_key"])
+                stuck[need] = stuck.get(need, 0) + 1
         return {"jobs": jobs, "waiting_for_event_files": waiting, "problems": problems, "workers": workers,
-                "queued_needs": [dict(r) for r in needed]}
+                "nobody_can_take": [dict(zip(("kind", "environment", "build_key"), need), jobs=count)
+                                    for need, count in stuck.items()]}
 
     def results(self, submission):
         """Every job of a submission with the identity of its committed result."""

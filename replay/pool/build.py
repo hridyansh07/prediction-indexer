@@ -60,11 +60,21 @@ def build_key(spec, event_file_binary):
                    "max_entry_bytes": small["max_entry_bytes"], "max_queue_bytes": small["max_queue_bytes"]}}))
 
 
+def held_events(spec):
+    """The event inputs this spec can prepare. A Universe spec cannot list them; its jobs name none."""
+    if "targeter_index" not in spec:
+        return [""]
+    from replay.targeter_index import TargeterIndex
+    return sorted({e["input_sha256"] for e in TargeterIndex(spec["targeter_index"]).index["events"].values()})
+
+
 class Builder:
     """What a worker started with `--build-from SPEC` offers the coordinator."""
 
     def __init__(self, spec_path, event_file_binary, settings_path, slots=1):
-        self.build_key, self.slots = build_key(specs.load(spec_path), event_file_binary), slots
+        spec = specs.load(spec_path)
+        self.build_key, self.slots = build_key(spec, event_file_binary), slots
+        self.events = held_events(spec)
         self.settings_path = Path(settings_path).resolve()
         self.settings_path.write_bytes(canonical({"spec": str(Path(spec_path).resolve()),
                                                   "event_file": str(Path(event_file_binary).resolve())}))

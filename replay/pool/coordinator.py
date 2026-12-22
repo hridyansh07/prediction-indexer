@@ -125,7 +125,10 @@ class Coordinator:
 
     def do_claim(self, value):
         info = {"kind": value.get("kind"), "environment": _need(value.get("environment"), str, "environment"),
-                "build_key": value.get("build_key"), "packages": _need(value.get("packages"), list, "packages"),
+                "build_key": value.get("build_key"),
+                # An older worker does not say which events it holds, so it gets no builds.
+                "events": _need(value.get("events", []), list, "events"),
+                "packages": _need(value.get("packages"), list, "packages"),
                 "slots": value.get("slots")}
         if info["kind"] not in ("build", "replay"):
             raise PoolError(400, "bad kind")

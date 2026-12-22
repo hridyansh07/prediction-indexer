@@ -24,7 +24,7 @@ downstream extraction still expects (§8).
 
 A job is one strategy group over one event. If the event's
 [event package](specs/EVENT_FILES_V1.md) does not exist yet, `submit` queues a build job
-first, which only a builder with the same build key can take.
+first, which only a builder with the same build key and that event in its index can take.
 
 ## 2. Setup
 

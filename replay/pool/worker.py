@@ -103,7 +103,8 @@ class Worker:
 
     def claim(self, kind):
         return self.client.call("claim", kind=kind, environment=codes.environment(), packages=self.cache.held(),
-                                build_key=self.builder.build_key if self.builder else None, slots=self.slots)
+                                build_key=self.builder.build_key if self.builder else None,
+                                events=self.builder.events if self.builder else [], slots=self.slots)
 
     def _execute(self, argv, environment, held, log_path):
         """Run a child until it ends, the loan is lost or the worker stops."""
@@ -241,12 +242,9 @@ def status_text(value):
     for row in value["workers"]:
         lines.append(f"worker {row['worker']}: {row['running']} running, {row['packages']} event files held, "
                      f"seen {row['seen_seconds_ago']:.0f}s ago")
-    for need in value["queued_needs"]:
-        able = [w for w in value["workers"] if w["seen_seconds_ago"] < 120 and w["environment"] == need["environment"]
-                and (need["kind"] == "replay" or w["build_key"] == need["build_key"])]
-        if not able:
-            lines.append(f"NOBODY can take the queued {need['kind']} jobs: they need {need['environment']}"
-                         + (f" and builder key {need['build_key'][:12]}" if need["kind"] == "build" else ""))
+    for need in value["nobody_can_take"]:
+        lines.append(f"NOBODY can take {need['jobs']} queued {need['kind']} jobs: they need {need['environment']}"
+                     + (f", builder key {need['build_key'][:12]} and those events' index" if need["kind"] == "build" else ""))
     for row in value["problems"][:10]:
         lines.append(f"PROBLEM {row['state']}: {row['name']} {row['bundle_id']}: "
                      + ((row["error"] or "").strip().splitlines() or [""])[-1][:240])

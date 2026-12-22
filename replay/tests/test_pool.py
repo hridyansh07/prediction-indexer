@@ -112,7 +112,7 @@ class PoolTests(unittest.TestCase):
 
     def claim(self, client, kind="replay", held=(), **changes):
         return client.call("claim", **{"kind": kind, "environment": codes.environment(), "packages": list(held),
-                                       "build_key": KEY, "slots": 1, **changes})["job"]
+                                       "build_key": KEY, "events": ["e" * 64], "slots": 1, **changes})["job"]
 
     def wait(self, ready, seconds=20):
         for _ in range(seconds * 50):
@@ -410,9 +410,21 @@ class PoolTests(unittest.TestCase):
         self.assertIsNone(self.claim(client, environment="zstandard/other"))
         self.assertIsNone(self.claim(client, "build", build_key="other"))
         self.assertNotEqual(self.coordinator.queue.claim("holder", {
-            "kind": "replay", "environment": codes.environment(), "packages": held, "build_key": None})["job"], "x")
+            "kind": "replay", "environment": codes.environment(), "packages": held, "build_key": None, "events": [], "slots": 1})["job"], "x")
         self.assertEqual(self.coordinator.queue.claim("stranger", {
-            "kind": "replay", "environment": codes.environment(), "packages": [], "build_key": None})["job"], "x")
+            "kind": "replay", "environment": codes.environment(), "packages": [], "build_key": None, "events": [], "slots": 1})["job"], "x")
+
+    def test_a_builder_gets_only_the_events_it_holds(self):
+        self.submit(groups=[self.groups[1]])
+        self.assertIsNone(self.claim(self.client("old-index"), "build", events=["f" * 64]))
+        with self.coordinator.queue._write():   # a worker recorded before events were reported
+            self.coordinator.queue.db.execute("UPDATE workers SET info = json_remove(info, '$.events')")
+        self.assertIsNone(self.client("older").call("claim", kind="build", environment=codes.environment(), packages=[],
+                                                    build_key=KEY, slots=1)["job"])
+        self.assertIn("NOBODY can take", status_text({**self.coordinator.queue.status(), "disk_low": False}))
+        loan = self.claim(self.client("builder"), "build")
+        self.client("builder").call("fail", lease=loan["lease"], error="hiccup")
+        self.assertIsNotNone(self.claim(self.client("builder"), "build"))   # the other builder is no alternative
 
     def test_a_failed_job_returns_to_the_only_machine_that_can_do_it(self):
         self.submit(groups=[self.groups[1]])
