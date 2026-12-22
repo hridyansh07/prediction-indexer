@@ -19,6 +19,7 @@ from replay.tests.economic_scenarios import PROFILE_POLICY, v2_policy
 from replay.tests.test_bench import resolved, run_spec
 from replay.tests.test_bundle_coverage import Harness as CoverageHarness
 from replay.tests.test_cross_venue_arbitrage import Harness as CrossVenueHarness
+from replay.tests.test_hedged_maker_strategy import Harness as HedgedMakerHarness
 from replay.tests.test_implication_cover import Harness as ImplicationHarness
 from replay.tests.test_market_profile import Harness as ProfileHarness
 from replay.tests.test_same_venue_complement import Harness as ComplementHarness
@@ -34,6 +35,7 @@ CASES = (
     ("same_venue_implication_cover", ImplicationHarness, "cross_config", "replay.same_venue_implication_cover"),
     ("cross_venue_implication_cover", ImplicationHarness, "cross_config", "replay.cross_venue_implication_cover"),
     ("market_profile", ProfileHarness, None, "replay.market_profile"),
+    ("hedged_maker", HedgedMakerHarness, "cross_config", None),  # never shipped under an older module name
 )
 
 
@@ -43,8 +45,8 @@ class StrategyPackageTests(unittest.TestCase):
             package = importlib.import_module("replay.strategies." + name)
             for attribute, old_module in (("build", "replay." + name), ("read_completed", old_reader)):
                 expected = getattr(package, attribute)
-                for reference in (old_module + ":" + attribute,
-                                  "replay.strategies." + name + ":" + attribute):
+                current = "replay.strategies." + name
+                for reference in {(old_module if old_reader else current) + ":" + attribute, current + ":" + attribute}:
                     with self.subTest(reference=reference):
                         self.assertIs(load_entrypoint(reference), expected)
                         self.assertIs(import_callable(reference), expected)
@@ -57,7 +59,7 @@ class StrategyPackageTests(unittest.TestCase):
 
     def test_bench_reads_every_package_and_historical_factory_without_rewriting_configs(self):
         for name, harness_class, config_attribute, old_reader in CASES:
-            for historical in (False, True):
+            for historical in (False, True) if old_reader else (False,):
                 with self.subTest(strategy=name, historical=historical), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     pin = metadata_pin()
@@ -69,7 +71,7 @@ class StrategyPackageTests(unittest.TestCase):
                     if not historical and name == "same_venue_complement":
                         kwargs["policy"] = v2_policy(controls=[{"kind": "time_shift", "shift_ns": ["5"]}],
                             controls_episodes=True, controls_slices=True, audit_intervals=True, profile=PROFILE_POLICY)
-                    if not historical and config_attribute is not None:
+                    if not historical and config_attribute is not None and name != "hedged_maker":
                         kwargs["storage"] = {"version": 1, "economic": "zstd"}
                     if not historical and name == "market_profile":
                         from replay.tests.test_market_volatility import policy
@@ -184,11 +186,15 @@ class StrategyPackageTests(unittest.TestCase):
                                             self.assertEqual(str(bound_error.exception), str(direct.exception))
                                         finally:
                                             path.write_bytes(raw)
-                                files = original_result["manifest"].get("files", {"intervals.ndjson": {}})
-                                path = next(output / n for n in files if saved[output / n])
+                                if name == "hedged_maker":  # one stored frame per run, named in its maker.json
+                                    path = output / "make_pm/on/100-100/maker.ndjson.zst"
+                                    messages = ("maker.ndjson codec", "maker.ndjson codec")
+                                else:
+                                    files = original_result["manifest"].get("files", {"intervals.ndjson": {}})
+                                    path = next(output / n for n in files if saved[output / n])
+                                    messages = ("output file length mismatch", "output file SHA-256 mismatch")
                                 raw = saved[path]
-                                for mutation, message in ((raw + b"x", "output file length mismatch"),
-                                                          (bytes([raw[0] ^ 1]) + raw[1:], "output file SHA-256 mismatch")):
+                                for mutation, message in zip((raw + b"x", bytes([raw[0] ^ 1]) + raw[1:]), messages):
                                     path.write_bytes(mutation)
                                     try:
                                         with self.assertRaisesRegex(ProtocolError, message):
@@ -196,7 +202,7 @@ class StrategyPackageTests(unittest.TestCase):
                                     finally:
                                         path.write_bytes(raw)
                             if "storage" in original_result["manifest"] or (config_attribute is not None
-                                    and name != "same_venue_complement"):
+                                    and name not in ("same_venue_complement", "hedged_maker")):
                                 mismatch = deepcopy(expected)
                                 cfg = mismatch["strategies"]["coverage"]["config"]
                                 if "storage" in cfg:

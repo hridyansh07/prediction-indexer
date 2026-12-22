@@ -4,6 +4,7 @@ Limits, latency cells, fee scenarios and stage prices are frozen in code. The co
 pins only evidence: the snapshot, the protocol, the fee sources and order-entry rules.
 """
 
+import json
 from itertools import product
 from pathlib import Path
 
@@ -192,6 +193,9 @@ def _read(root, inputs):
     require(read_json(root / "manifest.json") == manifest, "configured manifest")
     require(type(receipt["version"]) is int and receipt["version"] == 1
             and receipt["semantic_sha256"] == digest(manifest), "semantic identity")
+    for name, value in (("summary", summary), ("manifest", manifest), ("content_receipt", receipt)):
+        require((root / f"{name}.json").read_bytes() == json.dumps(value, sort_keys=True).encode() + b"\n",
+                f"output metadata encoding mismatch: {name}.json")
     return dict(receipt=receipt, manifest=manifest, summary=summary)
 
 
