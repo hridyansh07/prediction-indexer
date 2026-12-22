@@ -39,3 +39,5 @@ Universe server as replay's bundle-context source with immutable files built fro
 the Targeter run archive by Universe's own pure derivation functions.
 
 [`PASSIVE_FILL_MODEL_V1.md`](PASSIVE_FILL_MODEL_V1.md) proposes trade-backed maker fills and risk estimates for Kalshi and Polymarket replay.
+
+[`HEDGED_MAKER_V1.md`](HEDGED_MAKER_V1.md) proposes cross-venue hedging, event risk limits and a held-out replay decision for passive quotes.

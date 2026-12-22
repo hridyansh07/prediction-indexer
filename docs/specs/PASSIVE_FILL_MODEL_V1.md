@@ -1,7 +1,7 @@
 # Passive fills on the replay bench
 
-Status: **proposed**. Design for review, not an implemented strategy, execution
-service or claim about actual fills. Base: `8940122`.
+Status: **proposed**. Design for review, not an implementation or a claim
+about actual fills. Companion: [Hedged maker](HEDGED_MAKER_V1.md).
 
 Given the **same** hypothetical post-only orders, report the time and quantity
 credited to each order under three queue assumptions. Always return
@@ -37,12 +37,9 @@ policy, state and output are proposals, not fields to look up on today's wire.
   `(instrument, orientation)` against `plans`. Require one binary pair per
   market, both planned in the right lane, equal native scales within the pair,
   and [outcome_scope](../../replay/economic_sdk/outcomes.py) legs that partition
-  one `EXHAUSTIVE` `full_game` space. Require one common shape for the selected
-  portfolio. Exclude missing, ambiguous, non-partitioned or void members with
-  reasons; never infer complements from names. Only Kalshi and Polymarket
-  (PM). No Limitless, period markets, cross-market liquidity or inferred
-  relationships. Run one independent experiment per half-open prepared scope;
-  show the closing inventory, never concatenate resets into a portfolio path.
+  one `EXHAUSTIVE` `full_game` space. Exclude missing, ambiguous, unpartitioned
+  or void members with reasons. Only Kalshi and Polymarket (PM). No Limitless,
+  periods, pooled markets or matching on names.
 * Use exact integers. With plan scales `price_scale` and `quantity_scale`,
   write `U = 10^price_scale`, `Q = 10^quantity_scale`. V1 admits price scale 4,
   Kalshi quantity scale 2 and PM 6. Prices and quantities are native atoms;
@@ -54,8 +51,27 @@ policy, state and output are proposals, not fields to look up on today's wire.
   variant fills, future latency outcomes, later masks, later ticks or later
   catalogue observations. Static scope/settlement eligibility is a research
   cohort restriction, never a forecasting feature. Replay a frozen command
-  tape for comparisons; a feedback policy that changes the tape is a different
-  experiment without the ordering guarantee across experiments.
+  tape for comparisons. A feedback policy changes the tape and loses the
+  cross-path guarantee.
+
+**One event, one prepared snapshot, one ledger per variant.** Use all half-open
+scopes. [Preparation](../../replay/preparation.py) binds one `outcomes.document`
+to the bundle, not a sequence of unrelated spaces. Pin its event, participants,
+one full-game shape and ordered keys. [Scope bindings](../../replay/outcome_model.py)
+select from it. Resolve each `MASKED` book to the effective
+[claim_id](../../analysis/claims.py) of `leg.keys, leg.shape_id` after negation;
+the stored `leg.claim_id` alone does not distinguish Kalshi NO. Compare the
+two effective IDs **in native book order**, books, scales, venue and market ID.
+Keep the original masks and assets of every inventory lot until settlement.
+
+An added line can change all source ranks. Use only the jointly compiled
+[bundle claims](TARGETER_BUNDLE_INDEX_V1.md), never join per-run IDs across
+shapes or equate rank strings across documents. The fixed partition is a
+settlement coordinate system, not a source of future quote candidates. If a
+member cannot be bound, censor it, keep prior inventory on its original mask
+and flag incomplete coverage. If no single common space exists, refuse joint
+risk and admission, report `incompatible_space` and no event estimate. Never
+stitch snapshots, remap by label, reset loss or drop old exposure.
 
 ## 2. Clock and lifecycle
 
@@ -65,8 +81,13 @@ the run initialize mirrors only. Catch up timers strictly before the next
 cut against the last detached views, before reading any later book into them.
 Finish timers strictly inside the run even on a quiet tail. At equal time:
 
-1. Close the old scope before opening the next. Expire orders, then apply due
-   cancels in command order. These are hard exclusive boundaries.
+1. Advance membership first, including boundaries crossed in silence. Carry
+   healthy unchanged members **without any action**: live and in-flight orders,
+   ahead, links, age, timers, marks, fees and flow persist. On exit, identity
+   change or break, close only that market's epoch (§3), censor pending work
+   and flag possible fills on exposed orders. Re-entry starts fresh. A break
+   in the first new cut still prevents service. Never reset inventory, cash,
+   uncertainty or peaks. Expire orders, then apply due cancels in ID order.
 2. Process all cuts in Risk order, each atomically checked for validity (§3).
    Within a good cut use `market_events` order, then FIFO linkage order (§4).
    Credit a linked slice immediately in that order, atomically across P/N/O.
@@ -82,22 +103,17 @@ the same as-of discipline as [execution probes](EXECUTION_DELAY_V1.md#26-timing)
 with explicit maker priority for ties. Never reorder a cut by venue timestamp,
 wait for the next price to mark a quiet horizon, or revise a past decision.
 
-**Commands.** IDs are strictly increasing positive integers in issue order;
-the placing command ID is the order ID. `place` freezes native book, BUY/SELL,
-limit, quantity and optional absolute expiry at decision `d`. `cancel` names
-an earlier ID. `replace` is a cancel plus a fresh fixed-size place with its own
-ID, same market. Send the new order at old cancel arrival, with the original
-frozen parameters, even if the old order filled. No priority retention, size
-netting, guaranteed acceptance or assumed atomic amendment. Allow one cancel
-or replace per placement, issued no earlier than its scheduled arrival and
-before its scheduled expiry; reject malformed tapes. A cancel of a terminal
-order is a recorded no-op. No subsequent commands on unarrived replacements.
-Validate a new leg at decision for scope, health, grid, size and future expiry;
-reject that leg on failure. The cancel part of a replace still proceeds.
+**Commands.** Strictly increasing positive IDs. `place` freezes native book,
+BUY/SELL, limit, quantity and optional absolute expiry at decision `d`. Allow
+**one live or in-flight placement per economic side per market**, across all
+prices and routes (§3). Reject `occupied` if any variant still holds that
+slot. `cancel` names a placing ID, at most once, at or after scheduled arrival
+and before expiry; terminal target is a no-op. Reject malformed tapes. No
+replace: wait for cancellation, then place with new ID and priority. Validate
+membership, health, grid, size and future expiry at decision.
 
 * New arrival is `send + place_ns`; cancel arrival is `request + cancel_ns`,
-  with nonnegative fixed latencies for the relevant venue. A replacement
-  waits both legs. No separate acknowledgment assumed. At arrival validate
+  with fixed nonnegative venue latencies. No extra ack lag. At arrival validate
   membership, health, grid, size and expiry again. Reject a buy at or above
   the best ask, a sell at or below the best bid, and crosses against our own
   opposite orders. Use the **union** of possible resting orders across P/N/O
@@ -107,10 +123,10 @@ reject that leg on failure. The cancel part of a replace still proceeds.
 * An accepted placement joins after all public events at arrival. Keep
   remaining size and priority through partial fills and `cancel_pending`.
   An earlier scheduled cancel removes only what's left; expiry wins ties.
-  A replacement arriving after its expiry never rests. End states are full,
-  canceled, expired, rejected, or censored. At scope end censor every pending
-  arrival, unresolved link/mark and open remainder, including actions exactly
-  on the boundary. No implied liquidation or fill outside scope.
+  End states are full, canceled, expired, rejected or censored. At exclusive
+  event replay end censor every pending arrival, link, mark and open remainder,
+  including actions exactly then. Report outstanding exposure and retain the
+  settlement vector. No implied liquidation or success beyond the tape.
 * A later quote crossing our limit is **not** a fill or a taker conversion.
   Leave the simulated order in place and flag the inconsistency. Assume
   sufficient collateral and pre-funded sell inventory; report changes from
@@ -210,7 +226,7 @@ Undetectable loss on an unsequenced feed remains a limitation.
 
 ## 4. Link once, in either arrival order
 
-Maintain two residual FIFOs per `(scope, epoch, market, passive side, price,
+Maintain two residual FIFOs per `(event, epoch, market, passive side, price,
 floor(event_ns / 1,000,000))`: prints and positive decreases. Kalshi requires
 `exchange_event` on both. PM requires `trade_report` and `book_update`;
 equal millisecond here is **inferred linkage**, never exchange simultaneity
@@ -240,7 +256,7 @@ No `sent_ns`, snapshot clock, nearest-price or nearest-time fallback.
    intervening trades. Unmatched print volume supplies **no** queue movement
    or fills; report it and flag possible missed exposure on eligible orders.
    A missing required clock or unclassifiable print is unlinked immediately;
-   an unclocked decrease earns no cancel credit. At a reset or boundary
+   an unclocked decrease earns no cancel credit. At epoch or replay end
    classify pending pieces as censored, not cancels. No match across epochs.
 
 At close check both volume identities per market, in native quantity atoms:
@@ -263,79 +279,49 @@ invent a block filter or infer settlement from a print.
 
 ## 5. Queue and conservation
 
-For each order keep its own external barrier A in each variant. This is the
-amount of outside volume that must clear at this price before we can fill.
-Earlier simulated orders are separate FIFO claims, **not** part of displayed
-size. Join at the back with A = current displayed D in all variants, including
-zero inside the spread. Never write hypothetical size into the historical
-book. Subsequent additions go behind existing orders. At each matured decrease:
+Join at the back: ahead A = displayed size at our price, possibly zero, in
+all variants. Never write our size to the book. Additions go behind us.
+Only at maturity of a positive unlinked residual, for an eligible order at
+that level, set `A = min(A − credit, D − R)` using current A and original
+pre-operation depth D. The cap rules out more survivors ahead than the
+residual permits. Do not use today's depth, cap on sight, or subtract the
+linked portion again. A fully linked drop has no maturity step.
 
-| Variant | Subtract from A for residual R out of pre-drop D > 0 |
+| Variant | Credit for residual R out of pre-drop D > 0 |
 |---|---|
-| Pessimistic | 0. Only trade evidence advances us. |
+| Pessimistic | 0. Cancels behind us except as forced by the cap. |
 | Neutral | `floor(R × min(A,D) / D)` native quantity atoms. Proportional cancellation, rounded down independently per drop. |
 | Optimistic | `min(A,R)`. Cancel ahead first. |
 
-These are estimates of the same **prefix**, not additive allocations to
-different orders. Reduce no simulated remainder. Do not clamp A to new depth.
-On full disappearance P can carry a fictitious queue even at zero; N/O clear
-up to D on maturity, not on sight. Re-formed volume goes behind survivors,
-ahead of new joins. A late cancel proxy cannot delete ahead for a later join.
-The P rule deliberately understates progress even where [Kalshi queue
-position](https://docs.kalshi.com/api-reference/orders/get-order-queue-position)
-would fall on cancellation. Aggregated levels reveal neither order IDs, age,
-hidden liquidity, cancel location, amendments nor the private fill partition.
+When R = D all three reach zero even if the level has re-formed. New size
+is behind survivors but ahead of a fresh join, which ignores the old drop.
+No drop alone fills. Aggregate levels reveal neither order IDs, age, hidden
+size, cancel location, amendments nor private fill partitions.
 
-**Spend a slice of size V independently in each scenario.** Start with b = V.
-Use only eligible orders on the consumed side. Price priority, then arrival,
-then placing ID. All fills are at our own native resting limit, no improvement.
+**Spend each linked slice V once per variant.** Only the eligible order on
+the consumed side can receive it. At price pay `e = min(A,V)` outside first,
+subtract e from A, then fill `min(remaining,V−e)`. Through (our bid above a
+sell print or ask below a buy print), assume the better queue was passed:
+clear A and fill `min(remaining,V)` even if stale depth remains. Worse prices
+get nothing. Fill at our native limit. Discard unused volume. Slices partition
+at most the print, even across cancellations and many decreases.
 
-1. **Through:** bids above a sell print or asks below a buy print come first,
-   best price first. A worse execution is evidence the better public queue
-   was passed. For each reached order with b positive, clear its barrier,
-   fill `min(b, remaining)` and debit b. Do not mint extra volume for skipped
-   prices. This is a trade-conditioned priority assumption, even if a stale
-   displayed level remains. Infer nothing from a quote moving through us.
-2. **At price:** start x = 0, the external volume already paid here from this
-   slice. For each eligible order i in FIFO order, spend
-   `e = min(b, max(0, A[i] − x))`, increase x by e, decrease b by e, then
-   fill `min(b, remaining[i])` and debit b. For **all** eligible orders here,
-   even unreached ones, set raw ahead to `max(0, A[i] − final x)`.
-   This charges a shared external prefix once. Worse own prices get nothing.
-   Unused b expires with this slice. Own fills plus paid external volume
-   never exceed V; summed over slices, own fills never exceed the print.
-3. **Couple progress, not fills.** After each slice, for every surviving
-   order process O, N, P in that order. Keep O's raw ahead; set each slower
-   barrier to `max(its raw ahead, next faster surviving ahead)` for that
-   order (absent faster barrier = 0). Count the withheld reduction. Apply the
-   same check after cancel credit. Never transfer a fill, increase a barrier
-   above its pre-step value, or sort the three outputs after the fact.
+**Prefix proof.** Among survivors `A_P ≥ A_N ≥ A_O` initially. Each maturity
+map is nondecreasing in A (the neutral floor grows by at most one per atom),
+ordered pointwise and capped identically. Trade subtraction with floor zero
+and through resets preserve order. Thus service available before clipping
+is ordered the other way. Adding it to ordered cumulative fills and capping
+at the same submitted quantity preserves `P ≤ N ≤ O`. Finished faster paths
+stay full. Shared admission, eligibility and exits preserve the induction.
+There is no earlier own competitor to divert service in just one variant:
+barrier coupling would do nothing. Do not apply this proof to feedback runs.
 
-**Why couple?** With staggered orders a faster scenario may spend the trade
-on an earlier order while a slower one spends it reducing external depth for
-a later order. Cancel the earlier order and the later one can invert (§10 D).
-With coupling, at each slice start, every faster survivor also survives in
-the slower variant with at least as much remaining and at least as high a
-barrier. For a shared order, the volume needed before its first atom is the
-sum of earlier eligible own remainders plus, at the print price, the maximum
-external barrier up to and including it. Neither term is greater in the
-faster scenario. Each receives the excess, capped at its own remainder; even
-if the faster one finishes, its cumulative fill cannot fall behind. Common
-admission, expiry, cancel and eligibility preserve this induction. The floor
-restores ordered barriers without adding to any pre-step barrier. This proves
-the prefix invariant, including after replacements and through trades. There
-is no claim that three independent FIFO simulations would satisfy it.
-
-**Small-order domain.** No impact or response. At entry flag unreliable if
-total same-price own live size including the new order exceeds 5% of displayed
-depth, or total same-side own live size exceeds 1% of linked volume hitting
-that side across prices over the preceding 60 s. Use largest scenario exposure,
-count each order once, and use `(arrival−60 s, arrival]` by confirmation time.
-Zero denominator or incomplete healthy history also flags. At service flag
-if total own fill in any variant exceeds 5% of the original print for that
-print to date. Use integer cross-products. Do not cap fills to make these
-screens pass. Report flagged counts and sizes separately. These are proposed
-stress thresholds, not measured market-impact breakpoints.
+**Small-order domain.** Assume no impact or response. Flag orders larger
+than 5% of depth at their price or 1% of same-side linked volume across
+prices confirmed in `(arrival−60 s, arrival]`. Flag zero denominators,
+incomplete healthy history or own fills above 5% of a print cumulatively in
+any variant. Use integer cross-products. Report flagged orders and size;
+never clip to pass. These are stress screens, not measured impact thresholds.
 
 ## 6. Maker fees and the balance ledger
 
@@ -348,10 +334,10 @@ bound native quote asset. For every positive order × slice × variant:
 * Build a [HypotheticalFill](../../replay/fees/domain.py) with `Role.MAKER`,
   original instrument, orientation, side, native limit as price and probability,
   actual partial quantity, exact gross notional and confirmation `event_time`.
-  Use the colon-joined experiment hash, scope, placing ID and variant name
+  Use the colon-joined experiment hash, placing ID and variant name
   as order key and `counterfactual_revision`; append a colon and the zero-based
   `fill_index` for `fill_id`. Set `new_order` only on the first fill.
-  Replace starts a new key. This partition is an estimate, not a reconstruction
+  Keep state through scope changes. This partition is an estimate, not a reconstruction
   of the venue's individual fees.
 * Call [FeeEngine.assess](../../replay/fees/engine.py) with `order_state=` from
   this key only, initially `None`. Pin member class, catalogue identity and
@@ -391,7 +377,7 @@ These are mark-to-mid changes, not liquidation prices. For net store
 from this fill, denominator `2 U × 10^18`. No intermediate division.
 A missing initial mid nulls spread and adverse move;
 a missing horizon mid nulls adverse move and mark-out. Crossing a health
-break or scope end nulls the horizon even if the book recovers. Report valid,
+break, market exit or replay end nulls the horizon. Report valid,
 missing and censored quantity per horizon. Aggregate signed sums and matched
 quantity separately, never average missing marks as zero. Do not compare
 spread and drift on different samples.
@@ -426,10 +412,10 @@ flight through the break. Stop simulating these orders. Flag a split cancel
 race or unlinked eligible print likewise (upper size limited by its volume).
 These ranges overlap, are not additional fills and must never be summed as
 independent trades. From such an incident with possible exposure, label the
-portfolio path incomplete through scope end: keep conditional ledgers and
+portfolio path incomplete through settlement: keep conditional ledgers and
 stress on modeled fills, but the unconditional risk and realized P&L are
 unknown. Recovery restores the ability to model fresh orders, not knowledge
-of inventory. Report bad duration even with no orders. Scope censoring at
+of inventory. Report bad duration even with no orders. Censoring at replay
 end is unresolved beyond the experiment, not an assumed successful cancel.
 
 **Voids.** Follow [outcome masks §3.5](../OUTCOME_MASKS_V1.md#35-void-and-cancellation).
@@ -461,9 +447,9 @@ specified below. `T(X)` is a fixed length array in P/N/O order; `?` permits
 JSON null only for absent/inapplicable evidence. IDs and codes are strings,
 hashes lowercase SHA-256 hex. Booleans never stand for numbers.
 
-* Manifest: `{version, snapshot_sha256, scope, outcomes_provider,
+* Manifest: `{version, snapshot_sha256, event_id, shape_id, outcomes_provider,
   settlement_model, policy, source_sha256, fees_sha256, experiment_sha256,
-  commands_sha256, stream}`. Scope is the zero-based prepared index. Provider
+  commands_sha256, stream}`. Event and shape per §1 (null if unavailable). Provider
   copied from `outcomes.provider` (null if absent); settlement label per §7. `source_sha256`
   pins the external command tape or causal producer and settings;
   `fees_sha256` pins semantic fee inputs (§6, no paths). Hash canonical LF
@@ -474,7 +460,7 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
   with JSON integer byte and row counts. Times, policy, assumptions and
   model version, never execution host or wall duration, determine identity.
 * Policy: `{version, markets, latency, rules}`. `markets` is a sorted unique
-  list of scoped market IDs. `latency` has exactly `kalshi` and `polymarket`,
+  union of selected market IDs. `latency` has exactly `kalshi` and `polymarket`,
   each `{place_ns,cancel_ns}`. Rule rows `{market,from_ns,bands,step,min_qty,
   min_notional,source}` unique sorted by market and effective visible time;
   source `observed|assumed`. Bands are sorted disjoint `[lo,hi,tick]` triples
@@ -484,7 +470,8 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
   at least min_notional in product atoms. Explicit zero disables that minimum.
   Rule updates take effect before the time's cuts; no future-derived default.
   W, screening thresholds, horizons, variants and tie policy are V1 constants.
-* Each stream row: `{n,t_ns,kind,body}`. `n` starts at 0 without gaps. Write
+* Each stream row: `{n,t_ns,scope,kind,body}`. Scope is the zero-based prepared
+  index at emission (last for terminal rows); `n` starts at 0 without gaps. Write
   in §2 order, breaking remaining ties by market ID, native book key, order
   ID, then horizon. Link service order overrides ID order. A `ref` is
   `[risk_sequence, index_in_market_events, visible_ns]` with zero-based index.
@@ -499,15 +486,15 @@ hashes lowercase SHA-256 hex. Booleans never stand for numbers.
 
 | `kind` | Exact `body` | Emission rule |
 |---|---|---|
-| `command` | `{id,action,target,book,side,price,qty,expiry_ns,delay_ns}` | §2 decision; action `place`, `cancel` or `replace`; target ID null for place; book through expiry null for cancel, otherwise native `BUY`/`SELL` with nullable expiry; delay is nullable observed taker delay at decision. |
+| `command` | `{id,action,target,book,side,price,qty,expiry_ns,delay_ns}` | §2 decision; `place` or `cancel`; target ID null for place; book through expiry null for cancel, otherwise native `BUY`/`SELL` with nullable expiry; delay is nullable observed taker delay at decision. |
 | `order` | `{id,event,remaining,ahead,flags}` | Placement ID, T(event), T(size), T(barrier?). Events `rest`, `cancel_pending`, `cancel`, `expire`, `reject`, `censor` or `noop` per variant. Null barrier when not live. Terminal rows show unexecuted quantity. Full is implicit at zero on a fill. |
 | `fill` | `{id,trade,drop,print_qty,drop_qty,slice_qty,mode,before,qty,cumulative,fee,flags}` | One per order receiving any quantity per slice. Two refs, original quantities, intersection, `at` or `through`, T(ahead?), T(increment), T(total), T(fee?). Use pair of refs as slice ID, never add repeated slice sizes. Row n is fill ID for marks. |
-| `mark` | `{fill,horizon_ns,mid0,mid,spread,adverse,gross,net,reason}` | One per fill row per horizon. Nullable doubled mids; four T(signed?) numerators per §7. Null for no fill. Reason in precedence order `break`, `end`, `no_mid`, `ok`. At boundary emit remaining censored marks in fill/horizon order. |
+| `mark` | `{fill,horizon_ns,mid0,mid,spread,adverse,gross,net,reason}` | One per fill row per horizon. Nullable doubled mids; four T(signed?) numerators per §7. Null for no fill. Reason in precedence order `break`, `end`, `no_mid`, `ok`. At epoch end flush affected marks in fill/horizon order. |
 | `risk` | `{asset,market,book,position,cash,net_position,net_cash,worst,key,net_worst,net_key,stress,incomplete}` | After each fill and live-size change, plus at first uncertainty per affected ledger. Native book touched, asset as above. T(signed balances and worst values), T(outcome key), T(boolean) for incomplete. Net slots nullable. Stress is gross stressed loss. |
 | `incident` | `{market,id,reason,from_ns,until_ns,possible}` | Health interval emitted at close, or point diagnostic on discovery. ID nullable for market-wide incidents; `possible` T(upper size) per affected order, null if inapplicable. Include an order incident at onset, not just at recovery. |
-| `inventory` | `{market,book,close,peak_abs,integral,net_close}` | Per admitted native book at end, T(signed), net nullable. |
+| `inventory` | `{market,book,claim,close,peak_abs,integral,net_close}` | Per admitted book and original effective claim at end, including departures. T(signed), net nullable. |
 | `portfolio` | `{asset,market,cash,net_cash,max_loss,net_max_loss,max_stress,incomplete}` | At end per ledger; market null unless unbound. T(balances or losses), net nullable, T(boolean). |
-| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,withheld,filled,flagged_orders,flagged_qty,marks}` | Per selected market at end. Fields prints through censored_drop in native atoms (§4); skipped observations and ambiguous pairs are counts. Withheld progress, fills, flagged distinct order counts and flagged filled sizes are triples. Marks sorted by horizon. |
+| `coverage` | `{market,prints,drops,linked,unmatched,cancel_proxy,unclocked,censored_print,censored_drop,skipped,ambiguous,bad_ns,filled,flagged_orders,flagged_qty,marks}` | Per selected market at end. Fields prints through censored_drop in native atoms (§4); skipped observations and ambiguous pairs are counts. Fills, flagged distinct order counts and flagged filled sizes are triples. Marks sorted by horizon. |
 
 `fee` for positive quantity is `{assessment,evidence,assumptions,charges,
 quote_delta,position_delta,reason}`. Assessment is nullable identity hash,
@@ -521,7 +508,8 @@ common two-mid support, net on known subset. Use null sums for empty support.
 Missing covers absent mids, censored covers break/end. Flags and incident
 reasons are `grid_assumed`, `no_rule`, `off_grid`, `size`, `cross`, `self_cross`,
 `book_cross`, `dust`, `depth_limit`, `flow_limit`, `print_limit`, `short_history`,
-`invalid`, `recovery`, `mirror`, `anchor`, `unlinked`, `race`, `scope_end`,
+`invalid`, `recovery`, `mirror`, `anchor`, `unlinked`, `race`, `event_end`,
+`occupied`, `departure`, `identity_change`, `incompatible_space`,
 `UNSUPPORTED_SHAPE` or a prepared mask status. Record exclusions explicitly.
 Emit an incident on first acquiring an unreliability flag outside an order or
 fill row. Propagate these flags (§§2–5) to subsequent fills; count any resting
@@ -530,7 +518,7 @@ Use the same flag set across variants, taking the union on the affected order.
 
 **Audit.** An independent reader rebinds snapshot, policy, fee pins and tape,
 replays the evidence for a deep check, and recomputes linkage, order priority,
-queue floors, print budgets, prefix ordering, fee IDs, marks, unknown intervals,
+queue caps, print budgets, prefix ordering, fee IDs, marks, unknown intervals,
 inventory, masks and end rows. A structural read alone cannot verify omitted
 prints or queue advances. Reject extra or missing horizon rows, summary-only
 results, single-variant reports and incomplete frames.
@@ -539,26 +527,24 @@ results, single-variant reports and incomplete frames.
 before retention, including mirrors, timing queues, metadata, fee state and
 outcome vectors. Keep the 1 GiB detached limit, 8 MiB manifest, 64 KiB lines,
 2 million rows and 512 MiB logical stream. Proposed additional caps: 256
-markets, 4,096 outcome keys, 100,000 commands, 4,096 active/in-flight orders
-(64 per market), 250,000 combined residuals, recent exits, signatures and
+markets, 4,096 outcome keys, 100,000 commands, 512 active/in-flight orders
+(two per market), 250,000 combined residuals, recent exits, signatures and
 60 s flow entries, 100,000 pending marks. Exceeding **any** cap fails before
 growth, no eviction of live state or output truncation. Free matched/expired
 pieces promptly; expire matching signatures after W. Keep only compact final
-order counters until scope end, never the tape or all fills.
+order counters until event end, never the tape or all fills.
 
 One scan with one mirror/linker shared among variants. With E events, L levels
-in snapshots, J intersections, C cancel maturities, A maximum active orders
-per market, F fills, H horizons and K outcomes: target expected linear
+in snapshots, J intersections, C cancel maturities, F fills, H horizons and
+K outcomes: target expected linear
 `E + L` mirror/FIFO work with fixed-scale price indexing, plus at most
-`3 A (J+C)` service visits using price-ordered live lists, `3 K` work per
+`3 (J+C)` service visits by side, `3 K` work per
 fill or live-size change with incremental payoff vectors, and heap work
 logarithmic in pending timers per insert/pop. Also budget fee calls and
 `F × H` marks. Memory scales with current depth, recent flow, timers, orders
 and asset × outcome cells, not tape length. For §9 expect ~5.81 million
 selected delta visits, ~1.30 million drops and ~14.5 thousand initialized
-prints before Risk filters. With four live orders per market, even scanning
-all four on every drop maturation costs ~15.6 million variant-order checks.
-Index by touched level and skip empty lists. No measured runtime yet; benchmark
+prints before Risk filters. No measured runtime yet; benchmark
 elapsed time, peak charged bytes, peak RSS and output bytes against a profile-only
 pass on identical pins, and separately stress bursty flow and long quiet tails.
 
@@ -628,7 +614,7 @@ percentiles; quantities below are contracts/shares, not dollar volume.
 
 First repeat the above by sport, market family, depth, in-play phase, date
 and normalizer version. Compare W = 5/25/100 ms, sign reversal, unmatched
-volume, queue floors, size flags, timing races, missing marks and held-out
+volume, queue caps, size flags, timing races, missing marks and held-out
 coverage. Treat PM clock regimes separately. No tuning on the evaluation
 window. Fail a run's **interpretation** as a fill-rate estimate if linkage
 is poor: proposed review floor 95% of classified print quantity per market;
@@ -669,17 +655,18 @@ Stress flags do not suppress these deliberately large toy orders.
 | Case | Tape and arithmetic | Expected cumulative fills |
 |---|---|---|
 | A. Cancel split and partial | Bid size 6 behind 10. Add 10, drop 10, mature. Neutral credits `10×10/20=5`, ahead `[10,5,0]`. `T(7)` pays external `[7,5,0]`; add 7 then `T(5)` pays `[3,0,0]` and hits remaining `[6,4,0]`. | Drop `[0,0,0]`; first `[0,2,6]`; next increments `[2,4,0]` give `[2,6,6]`. |
-| B. Empty and reform | Size 3 behind 4. Delete 4, add 6 before maturity. New size 2 joins behind 6. Mature old 4: old ahead `[4,0,0]`, new `[6,6,6]`. `T(3)`. | Neither fills on delete/add. Old `[0,3,3]`, new all 0. New raw ahead `[3,6,6]` couples to all 6. |
-| C. Shared price and through | Two bids size 2 then 4 at .40 behind the same 3, then add 6. A size-2 bid at .41 has priority. Sell `T(8)` at .40 pays 2 through, 3 outside once, then 2 and 1. | .41 all 2 at .41; .40 orders all 2 and all 1 at .40. Five own + three external = eight, not eight per order. |
-| D. Staggered inversion | A size 10 behind 10; add 10, mature drop 10 as in A. B size 5 joins behind 10. `T(10)` spends `[10,5,0]` outside. B raw ahead `[0,5,10]` becomes `[10,10,10]`. Cancel A, add 15, `T(5)` then `T(10)`. | A `[0,5,10]` stays fixed. B all 0 after first and second prints, then all 5. Without coupling B would be `[5,0,0]` after the second, a violation. |
+| B. Empty and reform | Size 3 behind 4. Delete 4, add 6, mature old 4. `T(3)`. Repeat canceling and rejoining before maturity after the add. | All 0 on deletion. Survivor ahead all 0 at maturity then fills all 3. Rejoin ahead all 6 then all 3, fills all 0. |
+| C. Through and slot | Bid 4 at .41 behind 3. Try another at .40 in flight and again while resting. Sell `T(2)` at .40, then `T(1)` at .41. | Both duplicate attempts rejected all 0. Original fills all 2 then all 3 cumulative at .41. |
+| D. Partial cap | Native atoms: size 4 behind 8, add 2, drop 7. Before maturity ahead all 8. Credit `[0,5,7]` then cap at 3. Add 4 and `T(4)`. | Ahead `[3,3,1]` at maturity, fills all 0 then `[1,1,3]`. |
+| D2. Mixed drop | Native atoms: size 4 behind 8, add 2, drop 8. Link 3 before maturity: ahead all 5. R = 5; cap at 5, not 2. Add 4 and `T(4)`. | All 0 through maturity, ahead `[5,3,0]`, then `[0,1,4]` filled. |
 | E. Either order, one residual | Size 5 behind 2; add 8. Drop 8 and two prints 2 and 3 at that key within W. Run drop first and drop last. Slices 2,3 pay 2 outside then 3 inside. Residual 3 matures with ahead zero. | First slice all 0, second all 3 only on confirmation, then unchanged. Reversing receipts changes times, not totals here. Duplicate disposition adds zero. |
 | F. Latency and cancel | Times in ms. Decide 0, arrive 10 at an empty bid, add 8 at 11. Cancel requested 12, due 20. Print/drop 13/14 size 2. Next pair 19/20 size 3. Order size 5. | All 0 at 13, all 2 at 14 while cancel pending. Cancel wins tie at 20, all 2 final; race upper all 3. Expiry 20 instead gives the same result. |
-| G. Replace, expiry and scope | Both lags 2 ms. Old size 3 arrives at 2 on empty level; add 5. Replace requested 3, cancel due 5, new size 3 due 7. `T(2)` at 4, `T(1)` at 6, `T(2)` at 8. New expires 9. Another placement arrives at scope end 10. | Old all 2 then canceled. At 6 no live order. New ahead 2 at 7, pays 2 at 8, expires all 0. Last censored all 0. Marketable arrival instead rejects all 0. |
+| G. Cancel then place | Both lags 2 ms. Size 3 arrives at 2 on empty level; add 5. Cancel requested 3, due 5. Place again at 5, arrive 7. `T(2)` at 4, `T(1)` at 6, `T(2)` at 8. Expire at 9. | Old all 2, canceled; no service at 6. New ahead all 2 at 7, expires all 0. Marketable arrival rejects all 0. |
 | H. Native sides | Kalshi BUY NO .60 size 3 at empty level, add 4 NO. YES bid-aggressor `T(2)` at .40. Separately PM BUY A .40 size 3, add 4 mirrored shares. BUY B `T(2)` at .60 with both reflected updates. | Kalshi all 2 NO at .60, PM all 2 A at .40, not 4. Repeating with wrong aggressor and same drops gives all 0; a lone PM mirror child breaks health, all 0. |
 | I. Missing evidence | Size 4 at empty bid, add 6. Drop 2 alone, then a print 2 more than W later, no new decrement. In a fresh run split a pair by exactly W, then W+1 ns, then by a join. | Lone drop and late print all 0; exact W all 2; W+1 all 0; join between receipts all 0. No later correction. |
 | J. Recovery | Size 4 rests from 1, add 5, `T(1)` at 2. Gap at 3, print 2 at 4, valid re-anchor at 8, `T(2)` at 9. | All 1 throughout after 2. Unknown interval `[3,8)`, upper all 3, no resumed priority. A mark crossing 3 stays null. |
 | K. Rounding | Native atoms: ahead 3, add 2, mature drop 2. Neutral credits `floor(6/5)=1`; ahead `[3,2,1]`. `T(3)` against order of at least 3 atoms. | `[0,1,2]` atoms; no fractional credit carried. PM dust diagnostic if applicable. |
-| L. One print, two decreases | Two size-3 bids join an empty level, add 7. A sell print 5 precedes drops 2 and 4 at its key. The first consumes 2, the second only 3. | At print both all 0. After first drop all 2 and all 0. After second all 3 and all 2. The residual decrease of one contract matures without another fill. |
+| L. One print across scopes | Size 6 behind 1, add 6. Sell print 5, drop 2, healthy boundary, drop 4 within W. | All 0 then all 1 then all 4. Residual 1 matures without service. On departure or claim change instead, all 1 retained, possible all 5, no second service. At .40 cash −.40, worst loss .40 still counts. |
 | M. PM hold and grid | A size-5 bid joins an empty .40 level at 10 ms, then 5 shares add behind. Confirm an opposing `T(2)` at 20 ms. Repeat with decision terms 0, 1,000 ms and null. Separately, a .401 order valid at decision faces a .01 grid at arrival. | All 2 at 20 ms in each delay run, never at 1,020 ms. Off-grid arrival all 0. |
 
 **Economics control (all three).** A size-2 BUY at .40 ahead of a later
@@ -700,8 +687,8 @@ all 2; each costs .0042 plus .0058 rounding, net cash −.82 total. The final
 gross inventory is identical; the net result is not.
 
 Implementation gates: assert prefix order **after every step** plus volume
-and lifecycle conservation, including exhaustive tiny tapes with staggered
-joins/cancels, one print split over drops, equal-time ordering, complement
+and lifecycle conservation, including tiny tapes with re-entry, carry, changed
+shapes, one print split over drops, equal-time ordering, complement
 reflection, changing grid, positive/zero/null delay, quiet timers, one-sided
 marks, fee rounding on multiple partials, mask conflicts and order-state reset.
 Compare every common prefix with different futures. Require dense/sparse and
@@ -716,12 +703,9 @@ the tape cannot identify a live counterfactual.
 
 | Choice | Recommendation and alternative | Likely effect |
 |---|---|---|
-| Queue credit | Keep ghost P, proportional N and ahead-first O. Alternative: cap P at display or clear on empty. | High. Over 99.8% of removed quantity was unlinked; case A spans 0–6. Ghost P is deliberately harsher than actual FIFO. |
-| Multiple orders | Couple barriers and report withheld progress. Alternative: one order per level, or abandon per-order ordering. | Zero for an isolated order; can change a later fill by its entire size (D). |
 | Linkage and races | Require both messages within 100 ms and equal event ms, credit at second. Alternative: fit a separately reviewed PM clock regime or admit unpaired prints. | 5 ms loses ~4% of Kalshi volume here. Strict PM can lose most support elsewhere. Races can erase a whole fill. Review below 95% coverage. |
 | Complement and through priority | One mirrored PM queue and one capped through budget. Alternative: require same-token or exact-price prints only. | Summing mirrors doubles depth here. Restricting routes or through service can remove all fills at an improved price. |
 | Timing | Pin placement and cancel separately. Start with 100 ms each, repeat at 25 and 250 ms independently. No maker hold; stress an extra observed PM delay separately. | High for short quotes. Zero extra delay here, potentially seconds elsewhere. No live latency estimate. |
 | Entry rules and dust | Pin explicit grids/minima, flag assumptions and divisible dust. Alternative: exclude unverified rules or censor dust consistently across variants. | Eligibility can change entirely; dust below .01 per affected remainder, though later priority can amplify it. |
 | Size and data quality | Flag 5% depth/1% flow/5% print, censor on breaks, review flagged and clean cohorts separately. Alternative: exclude flagged orders at entry, or restart old orders after gaps. | Potentially high in thin books; median PM print already takes ~9.6% of displayed depth. A gap can hide the whole remainder. |
 | Fees and risk | Per-slice maker fees, fixed four horizons, asset-separated normal settlement, no incentives or void payoff. Alternative: aggregate by print, add longer marks or separately evidence void rules. | Rounding can consume a small spread; longer horizons increase censoring. A void or assumed asset conversion can change the entire apparent hedge. |
-| Scope and validation | Close each scope independently and require private separating traces before calling results calibrated. Alternative: carry a portfolio across changing membership in a later version. | Scope cuts can censor every long-lived quote. One window cannot establish a fill probability or P&L forecast. |
