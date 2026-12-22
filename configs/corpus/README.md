@@ -78,7 +78,7 @@ change services, or start a live pilot. See the
 - `coverage` is the light group that builds the event packages first. Neither group
   needs extra time points, so both use the same package.
 - `fees.sources` in the `maker` group pins the reviewed fee evidence: the text extract
-  of the Kalshi schedule and the Polymarket fee page, both retrieved 2026-10-05/06.
+  of the Kalshi schedule and the Polymarket fee page, both retrieved 2026-10-05 UTC.
   Whether a Kalshi series charged makers on the day stays open; both scenarios run.
 - `fractional_series` lists the series whose catalogue showed fractional traded volume
   at 2026-12-19 12:20 UTC, before the first game. `bands` are whole cents, `assumed`.
