@@ -39,7 +39,13 @@ runs oldest first, decodes one report at a time, and keeps per-bundle state:
   keeps its first-seen activation and participants. Venue events and markets
   carry the newest run's values, across every run that saw the event.
 - **Claim matching:** `recorded_claim_matches` compares against every claim
-  recorded for the same `(venue, market, claim_key)`.
+  recorded for the same `(venue, market, claim_key)`. A claim ID is only
+  comparable within one space shape: outcome keys are ranks in the listed ladder,
+  so one new line changes every ID. When no recorded claim uses the compiled
+  shape (a market that closed before the ladder grew), the market matches only if
+  its meaning is unchanged in every recording run: participants, venue event,
+  class, type, scope, title, parameters, tokens and labels. Otherwise it stays
+  `CLAIM_CONFLICT`. Universe's own store keeps the stricter ID-only rule.
 - **Execution terms:** these follow the read path's change-point fold over the
   bundle's selected markets.
 - **League fields:** venue-event rows keep their league fields in memory, so

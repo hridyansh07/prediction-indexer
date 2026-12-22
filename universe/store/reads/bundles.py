@@ -114,7 +114,7 @@ class BundleReads:
                     if execution_bytes > limits.EVENT_UNIVERSE_RESPONSE_BUDGET_BYTES:
                         raise DetailTooLarge("bundle outcomes execution terms exceeds the response budget")
 
-            def matches(venue, native, claim_key, claim_id):
+            def matches(venue, native, claim_key, claim_id, _shape):
                 # EXISTS is indexed and bounded even when a market has many eras.
                 row = connection.execute(
                     """SELECT

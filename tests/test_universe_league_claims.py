@@ -44,9 +44,12 @@ class LeagueClaimProjectionTests(LeagueTestCase):
         )
         return analysis, projection
 
-    def _report(self, bundle, polymarket_events=None):
-        analysis = derive_bundle_relationships(bundle)
-        report = _selection_report(R1, G1)
+    def _report(self, bundle, polymarket_events=None, *, run=(R1, G1), exclusions=None):
+        exclusions = exclusions or {}
+        analysis = derive_bundle_relationships(
+            bundle, excluded_market_ids=frozenset(exclusions)
+        )
+        report = _selection_report(*run)
         candidate = report["candidates"][0]
         market_ids = [market.target_id for market in bundle.markets]
         candidate.update(
@@ -58,7 +61,8 @@ class LeagueClaimProjectionTests(LeagueTestCase):
             participant_keys=list(bundle.participant_keys),
             event_refs=[f"{event.venue}:{event.venue_event_id}" for event in bundle.events],
             market_ids=market_ids,
-            eligible_market_ids=market_ids,
+            eligible_market_ids=[item for item in market_ids if item not in exclusions],
+            market_exclusions=exclusions,
             activation_at=isoformat(bundle.activation_at),
             relationship_analysis={
                 "relationships": [item.as_record() for item in analysis.relationships]

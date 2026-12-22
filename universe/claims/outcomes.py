@@ -124,6 +124,7 @@ def bundle_document(event, venue_events, venue_markets, *, recorded_claim_matche
                             row["venue_market_id"],
                             ref["claim_key"],
                             ref["claim_id"],
+                            shape,
                         )
                         for ref in refs
                     ):
