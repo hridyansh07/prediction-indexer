@@ -787,6 +787,15 @@ main {
   .app-header nav a:not(:first-child) {
     display: none;
   }
+  /* The maker report is built for phones too. */
+  .app-header nav a[href^='/maker'] {
+    display: grid;
+    white-space: nowrap;
+  }
+  .app-header:has(a[href^='/maker']),
+  .app-header nav:has(a[href^='/maker']) {
+    gap: 16px;
+  }
   .app-header nav a {
     font-size: 11px;
   }

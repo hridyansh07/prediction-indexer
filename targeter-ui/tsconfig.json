@@ -16,5 +16,10 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src/client", "src/event-universe.ts"]
+  "include": [
+    "src/client",
+    "src/event-universe.ts",
+    "maker-report-plugin.ts",
+    "vite.config.ts"
+  ]
 }
