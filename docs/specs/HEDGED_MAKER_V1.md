@@ -194,7 +194,10 @@ Pin existing roster SHA-256 `382eec216efbad53e3afe9d67910db69790141be2910dec4e57
 17 unfinished Monday games excluded. No changes, duplicate games, tuning or
 pooling weekends. Start at first subscription, never mid-game (Kalshi Full
 on connect). Freeze starts, exclusions, intervals, code, policies, schedules,
-data pins, controls and thresholds. Replicate on a distinct later weekend.
+data pins, controls and thresholds in one protocol document. Its byte hash is
+`protocol_sha256`; it must hold `thresholds_sha256`, `split_sha256` and
+`snapshots` (event to SHA-256), or evaluation refuses. Held-out results also
+need the locked hash given explicitly. Replicate on a distinct later weekend.
 
 One public pass per event: both directions × both fee scenarios × P/N/O ×
 maker (place and cancel)/hedge ms **100/100, 250/100, 100/250, 250/250,
@@ -202,33 +205,38 @@ maker (place and cancel)/hedge ms **100/100, 250/100, 100/250, 250/250,
 unhedged control without feedback. Gate base P/N/O and neutral at the three
 intermediate cells. Other paths and 500/500 are report-only.
 
-One signed floor per event. Include valid inactivity as zero; never discard
-losses, flagged fills or unknowns. Report totals, means, support, family and
-capital. Resample sorted event IDs jointly with replacement for 10,000 draws
-of N games. Index = big-endian SHA-256 of ASCII `hm1:block:draw:position`
-with block code and zero-based decimal indices substituted, modulo N. Central
-90% mean interval: sorted ranks 500 and 9500 one-based. One slate can move
-together: report leave-one-sport-out and leave-one-UTC-start-hour-out totals
-without gating. Decide independently per direction and block:
+One signed floor per event. A game is eligible if some route had both markets
+healthy at once after first subscription. Inactive eligible games count as
+zero. Report ineligible games outside N; never discard losses, flagged fills
+or unknowns. Report totals, means, support, family and capital. Resample sorted
+eligible event IDs jointly with replacement for 10,000 draws of N games. Index
+= big-endian SHA-256 of ASCII `hm1:block:draw:position`, block `development` or
+`held_out`, zero-based decimal indices, modulo N. Central 90% mean interval:
+sorted ranks 500 and 9500 one-based. Report leave-one-sport-out and
+leave-one-UTC-start-hour-out totals without gating (one slate can move together).
 
-1. Any gated hard quantity, capital or loss breach is `no_go`. Per gated
-   path/cell pooled over games require ≥95% of maker size actually paired
-   by primary/retry within 2 s (real elapsed), ≤1% unresolved at adjusted
-   5 s and none at adjusted 30 s. Include dust and exits in denominator.
-2. Otherwise `insufficient` for unknown exposure, incomplete execution,
-   missing attribution, unverified settlement or applicable fees, insufficient
-   support, or >10% imputed or >1% missed neutral quantity (both against
-   filled) in any gated neutral cell. Missed is the bounded evidence gap of
-   passive §7, which alone never makes a path unknown.
-   Require ≥30 eligible games, ≥20 active neutral games, ≥100 distinct filled
-   neutral maker orders and ≥500 neutral units per gated neutral cell, plus
-   ≥10 active base pessimistic games. At base and 250/250 require ≥95% print
-   volume linkage by quoted market with prints and ≥90% clean neutral size
-   by passive size/dust flags. Count unsupported markets separately.
-3. Require positive base neutral total and interval lower endpoint, nonnegative
-   base pessimistic and intermediate neutral totals. Require base neutral
-   `5 × max(event_net) ≤ 2 × sum(event_net)`. With adequate evidence failed
-   performance or timing means `no_go`, otherwise `go` for research only.
+`make_pm` gates on fee scenario `on`. `make_k` gates on each game's dated
+scenario, `on` until dated. Fee dates and settlement checks are unknown at
+replay time: supply them as hashed evidence JSON. Decide per direction and
+block, **first match wins**; report every failure:
+
+1. **Breach → `no_go`.** Any gated hard quantity, capital or loss breach.
+2. **Missing evidence or support → `insufficient`.** Unknown exposure, incomplete
+   execution, missing attribution, unverified settlement, undated `make_k` fees,
+   or in a gated neutral cell >10% imputed or >1% missed (passive §7's bounded
+   gap, never itself unknown) against filled. Require ≥30 eligible games; per
+   gated neutral cell ≥20 active games, ≥100 distinct filled orders and ≥500
+   units; ≥10 active base pessimistic games. At base and 250/250 require ≥90%
+   clean neutral size by passive size/dust flags, ≥95% of print volume linked,
+   pooled over admitted maker-venue markets with prints, and ≥95% of neutral
+   filled size from markets each linking ≥95%. Report failing and excluded markets.
+3. **Timing or performance → `no_go`.** Per gated path/cell pooled over games
+   ≥95% of maker size (dust and exits included) paired by primary/retry within
+   2 s real elapsed, ≤1% unresolved at adjusted 5 s, none at adjusted 30 s.
+   Positive base neutral total and interval lower endpoint, nonnegative base
+   pessimistic and intermediate neutral totals, and base neutral
+   `5 × max(event_net) ≤ 2 × sum(event_net)`.
+4. Otherwise `go`, for research only.
 
 ## 7. Closed V1 output and cost
 
@@ -245,20 +253,25 @@ from zero, time then P/N/O then `policy|unhedged`, then §2 order. Exact bodies:
 | attempt | `{id,lots,stage,book,qty,limit,delay_ns,due_ns,reason}` FIFO fill row IDs, primary/retry/final/flatten, null unavailable terms |
 | result | `{id,filled,remaining,h0,h1,taken,reason}` one per attempt, nullable unknown fill, per-lot origin marks, ordered `[price,qty,fee]` levels |
 | stop or breach | `{market,lot,reason,observed,limit}` once per transition, IDs null if event-wide |
-| summary | `{family,orders,filled_orders,filled,imputed,missed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,incomplete}` |
+| summary | `{family,orders,filled_orders,filled,imputed,missed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,eligible,incomplete}` |
+| capital | `{venue,high,end}` capital in use, once per venue and changed timestamp, high within it |
+| coverage | `{market,family,prints,linked,reason}` last, once per file in market order, null path and mode; native volumes and null reason if admitted, null volumes if excluded |
 
-End summaries in moneyline/spread/total/event order. Peaks and nine void
-tuples event-only. Quantities across books and amounts scale 18. All
-cross-venue quantities inside the policy use integer 10^-6 units, prices
-10^-4 and money 10^-18. Reasons
-and block counters: route, grid, minimum, book, stale, delay, fee, depth,
+End summaries in moneyline/spread/total/event order; unhedged has only these.
+Peaks (capital `[kalshi,polymarket]`), eligible and nine void tuples
+`[kalshi,polymarket,min,max,key,change]` event-only. Row quantities are native
+atoms; summary quantities and all amounts and fees scale 18. Flagged is the
+whole filled size of any order ever flagged. Inside the policy quantities
+use integer 10^-6 units, prices 10^-4 and money 10^-18. Reasons
+and nonzero block counters: route, grid, minimum, book, stale, delay, fee, depth,
 margin, occupied, quantity, capital, loss, deadline, partial, miss, unknown,
 stop, end, ok. Structural reader checks closed keys, pins, complete cells,
 IDs, conservation (`filled = paired + exited + held + pending`) and independently
-reconciles §5 from fills and results. Require byte-identical rerun, no second
-policy engine. Compute concurrency by merging transient event capital changes
+reconciles §5 from fills, results and pinned snapshot masks. Require byte-identical rerun, no second
+policy engine. Compute concurrency by merging capital rows
 in timestamp order. Share passive state bounds across paths, plus 10,000 lots,
-10,000 flights, 100,000 debit keys and 20 levels per walk. Fail before excess.
+10,000 flights, 100,000 debit keys and 20 levels per walk. Fail before excess, except that a
+walk past 20 levels blocks admission and fills an IOC only partly.
 
 ## 8. Hand checks and build order
 
