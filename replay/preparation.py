@@ -23,6 +23,11 @@ from replay.streams.protocol import (
 )
 from replay.supervisor import fsync_directory, write_json_durable
 
+try:
+    import orjson
+except ImportError:  # readers of finished output may run without it
+    orjson = None
+
 SNAPSHOT_VERSION = 3
 MAX_BYTES = 8 * 1024 * 1024
 # evidence and the closed snapshot aggregate up to MAX_OCCURRENCES bounded bodies
@@ -32,7 +37,44 @@ MAX_MARKETS = 4096
 MAX_BOOKS = 8192
 
 
+_SCALARS = frozenset((str, int, bool, type(None)))
+_CONTAINERS = frozenset((dict, list, tuple))
+_SORTED, _LINE = 1 << 5, 1 << 10  # orjson.OPT_SORT_KEYS, orjson.OPT_APPEND_NEWLINE
+
+
+def _built_in(values):
+    """Whether everything inside is an exact str, int, bool, None, dict, list or tuple."""
+    kinds = set(map(type, values))
+    if kinds <= _SCALARS:
+        return True
+    if not kinds <= _SCALARS | _CONTAINERS:
+        return False
+    for value in values:
+        kind = type(value)
+        if kind in _CONTAINERS and value and not _built_in(value.values() if kind is dict else value):
+            return False
+    return True
+
+
+def _fast(value, option):
+    """Canonical bytes from orjson, or ``None`` when only the slow path may decide.
+
+    For exact built-in types without floats orjson writes the bytes ``json`` writes
+    here. What it refuses (integers wider than 64 bits, keys that are not strings,
+    lone surrogates, very deep nesting) is left to ``json`` as well.
+    """
+    if orjson is None:
+        return None
+    try:
+        return orjson.dumps(value, option=option) if _built_in((value,)) else None
+    except (TypeError, RecursionError):
+        return None
+
+
 def encoded(value):
+    fast = _fast(value, _SORTED)
+    if fast is not None:
+        return fast
     return json.dumps(
         value,
         ensure_ascii=False,
@@ -40,6 +82,12 @@ def encoded(value):
         separators=(",", ":"),
         allow_nan=False,
     ).encode()
+
+
+def encoded_line(value):
+    """``encoded(value) + b"\\n"``."""
+    fast = _fast(value, _SORTED | _LINE)
+    return fast if fast is not None else encoded(value) + b"\n"
 
 
 def digest(value):
