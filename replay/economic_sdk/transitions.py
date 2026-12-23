@@ -75,6 +75,15 @@ def venue_keys(values):
 
     Kinds and resolutions are copied, never converted; absent keys are omitted.
     """
+    if len(values) < 2:  # nearly every row: nothing to combine
+        row = {}
+        for value in values:
+            if value["event_ns"] is not None:
+                row["venue_ns"] = str(int(value["event_ns"]))
+                row["venue_kind"], row["venue_res"] = value["event_kind"], value["event_resolution"]
+            if value["sent_ns"] is not None:
+                row["sent_ns"] = str(int(value["sent_ns"]))
+        return row
     first = last = sent = None
     kinds, resolutions = set(), set()
     for value in values:
@@ -279,7 +288,10 @@ class TransitionRecorder(Stream):
                 if (value["price"]["scale"] == plan["price_scale"]
                         and value["quantity"]["scale"] == plan["quantity_scale"]):
                     trades.setdefault(key, []).append(observation)
-        for key in sorted((k for k in set(causes) | set(trades) if k in scoped), key=self.index.__getitem__):
+        rows = [k for k in (causes.keys() | trades.keys() if trades else causes) if k in scoped]
+        if len(rows) > 1:
+            rows.sort(key=self.index.__getitem__)
+        for key in rows:
             cause = causes.get(key)
             if cause is not None:
                 top = self._top(key)

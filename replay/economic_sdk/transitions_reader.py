@@ -177,10 +177,16 @@ def _venue(row, kind):
 
 _VENUE = frozenset(VENUE)
 _REQUIRED = {fields: frozenset(fields.split()) for fields in (TOP, TRADE, LADDER, DIFF)}
+_SHAPES = {fields: set() for fields in _REQUIRED}  # accepted key sequences; a cache only
 
 
 def _closed(row, fields):
-    require(type(row) is dict and row.keys() - _VENUE == _REQUIRED[fields], "closed schema")
+    require(type(row) is dict, "closed schema")
+    shape, accepted = tuple(row), _SHAPES[fields]
+    if shape not in accepted:
+        require(row.keys() - _VENUE == _REQUIRED[fields], "closed schema")
+        if len(accepted) < 1024:
+            accepted.add(shape)
 
 
 class _Order:
@@ -215,9 +221,11 @@ class _Layout:
 
     def row(self, row, kind):
         """Shared fields of a row: scope, book, cut and time, checked against the layout."""
-        for name in ("scope", "book", "cut"):
-            require(type(row[name]) is int and row[name] >= 0, "row " + name)
-        scope, book = row["scope"], row["book"]
+        scope, book, cut = row["scope"], row["book"], row["cut"]
+        if not (type(scope) is int and scope >= 0 and type(book) is int and book >= 0
+                and type(cut) is int and cut >= 0):
+            for name in ("scope", "book", "cut"):
+                require(type(row[name]) is int and row[name] >= 0, "row " + name)
         require(scope < len(self.ends) and book < len(self.books) and book in self.memberships[scope],
                 "row book outside scope")
         t = _big(row["t_ns"])
@@ -359,19 +367,21 @@ class _Held:
 
 
 class _Replay:
-    __slots__ = ("sides", "best")
+    __slots__ = ("sides", "best", "now")
 
     def __init__(self, bids, asks):
         self.sides = (bids, asks)
         self.best = [None, None]
         self.settle(0), self.settle(1)
+        self.now = self.top()  # the top after the latest row
 
     def settle(self, side):
         levels = self.sides[side]
         self.best[side] = (max(levels) if side == 0 else min(levels)) if levels else None
 
     def top(self):
-        return tuple(None if p is None else (p, self.sides[s][p]) for s, p in enumerate(self.best))
+        (bid, ask), (bids, asks) = self.best, self.sides
+        return (None if bid is None else (bid, bids[bid]), None if ask is None else (ask, asks[ask]))
 
 
 class _Levels:
@@ -420,7 +430,7 @@ class _Levels:
                 require(state is None, "more than one open ladder")
             else:
                 require(state is not None, "first ladder row is not an open row")
-            out["before"] = None if state is None else state.top()
+            out["before"] = None if state is None else state.now
             state = self.books[scope, book] = _Replay(bids, asks)
             out["cause"] = cause
             self.causes[cause] = self.causes.get(cause, 0) + 1
@@ -430,7 +440,7 @@ class _Levels:
             require(type(changes) is list and changes, "diff levels")
             previous, ordered = None, True
             best, dirty = list(state.best), [False, False]
-            out["before"] = state.top()
+            out["before"] = state.now
             for entry in changes:
                 require(type(entry) is list and len(entry) == 3 and entry[0] in ("bid", "ask"), "diff entry")
                 side = 0 if entry[0] == "bid" else 1
@@ -459,7 +469,7 @@ class _Levels:
                 else:
                     state.best[side] = best[side]
         self.types[kind] = self.types.get(kind, 0) + 1
-        out["after"] = state.top()
+        out["after"] = state.now = state.top()
         out["opening"] = opening
         return out
 
@@ -492,6 +502,32 @@ def _join(tops, levels):
         b.close()
 
 
+def _one_book(top_rows, level, top_now, replay_now):
+    """The checks of ``_lockstep`` for a cut with one later level row and at most one top row.
+
+    ``False``, with nothing checked or changed, sends any other cut to the general case.
+    """
+    if level["opening"] or len(top_rows) > 1:
+        return False
+    key = (level["scope"], level["book"])
+    top = top_rows[0] if top_rows else None
+    if top is not None and (top["type"] != "top" or top["cause"] == "open"
+                            or (top["scope"], top["book"]) != key):
+        return False
+    replay_now[key] = level["after"]
+    if top is not None:
+        top_now[key] = (top["bid"], top["ask"])
+        cause = top["cause"]
+        require(level["type"] == "diff" if cause == "operations"
+                else level["type"] == "ladder" and level["cause"] == cause,
+                "top row cause differs from the levels row")
+    else:
+        require(level["type"] == "diff" and level["before"] == level["after"],
+                "levels change the top without a top row")
+    require(level["after"] == top_now.get(key), "replayed ladder differs from the top row")
+    return True
+
+
 def _lockstep(a, b, top_now, replay_now):
     left, right = next(a, None), next(b, None)
     while left is not None or right is not None:
@@ -499,6 +535,11 @@ def _lockstep(a, b, top_now, replay_now):
         use_right = left is None or (right is not None and right[0] <= left[0])
         top_rows = left[1] if use_left else []
         level_rows = right[1] if use_right else []
+        if len(level_rows) == 1 and _one_book(top_rows, level_rows[0], top_now, replay_now):
+            if use_left:
+                left = next(a, None)
+            right = next(b, None)
+            continue
         by_top, by_level = {}, {}
         for r in top_rows:
             if r["type"] == "top":

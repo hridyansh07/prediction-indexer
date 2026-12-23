@@ -176,6 +176,9 @@ class LevelRecorder(Stream):
                         continue
                     entry = ("ask", self.unit[key] - price)
                 merged[entry] = merged.get(entry, 0) + delta
+        if len(merged) == 1:
+            for (side, price), delta in merged.items():
+                return [[side, str(price), str(delta)]] if delta else []
         return [[side, str(price), str(delta)]
                 for (side, price), delta in sorted(merged.items(), key=lambda e: (e[0][0] != "bid", e[0][1]))
                 if delta]
@@ -187,7 +190,7 @@ class LevelRecorder(Stream):
             self.flush(sequence)
         by_key, causes = scan.touches(cut)
         keys = by_key
-        applied = {key: self._apply(key, by_key[key]) for key in sorted(keys)}
+        applied = {key: self._apply(key, by_key[key]) for key in (sorted(keys) if len(keys) > 1 else keys)}
         for key in keys:
             book = cut.books[key]
             self.mirror[key].valid = book.validity == "usable"
@@ -197,7 +200,10 @@ class LevelRecorder(Stream):
             return
         clocks, _ = scan.events(cut)
         deltas = {key: detail for key, (kind, detail) in applied.items() if kind == "operations"}
-        for key in sorted((k for k in causes if k in scoped), key=self.index.__getitem__):
+        rows = [k for k in causes if k in scoped]
+        if len(rows) > 1:
+            rows.sort(key=self.index.__getitem__)
+        for key in rows:
             cause = causes[key]
             if cause != "operations":
                 bids, asks = self._ladder(key)

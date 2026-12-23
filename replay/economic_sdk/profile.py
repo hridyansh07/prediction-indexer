@@ -115,6 +115,11 @@ class Collector:
         self.plans = {(p["instrument"], p["orientation"]): plain(p) for p in snapshot["plans"]}
         for plan in self.plans.values():
             require(plan["venue"] in self.policy["tick_atoms"], "profile tick for every planned venue")
+        self.band_unit = {key: int(self.policy["tick_atoms"][plan["venue"]])
+                          for key, plan in self.plans.items()}
+        self.size_atoms = {key: tuple(size * 10 ** int(plan["quantity_scale"]) for size in self.sizes)
+                           for key, plan in self.plans.items()}
+        self.quiet_until = 0  # no scope end or bucket edge lies before this time
         self.members = {}
         for scope in snapshot["scopes"]:
             for member in scope["members"]:
@@ -202,8 +207,7 @@ class Collector:
         if not levels:
             return None
         best = levels[0]
-        plan = self.plans[key]
-        band_unit = int(self.policy["tick_atoms"][plan["venue"]])
+        band_unit = self.band_unit[key]
         within = []
         index, total = 0, 0
         for k in self.depth_ticks:
@@ -219,8 +223,7 @@ class Collector:
             if all(size in walked for size in self.sizes):
                 fills = [walked[size] for size in self.sizes]
         if fills is None:
-            unit_q = 10 ** int(plan["quantity_scale"])
-            fills = walk(levels, tuple(size * unit_q for size in self.sizes))
+            fills = walk(levels, self.size_atoms[key])
         # Horizon: the worst price any band or walked fill depends on.
         largest = fills[-1]
         if largest.depth_limited or not largest.consumed:
@@ -276,12 +279,21 @@ class Collector:
             self._commit()
         # Scopes opened by this advance write their rows from the state before this cut.
         self.sequence = cut.risk_sequence
-        self._advance(time)
+        if time >= self.quiet_until:
+            self._advance(time)
+        transitions = cut.body["book_transitions"]
+        if not transitions and not any([o["event"]["kind"] == "trade" for o in cut.body["market_events"]]):
+            # No book moved and nothing traded: only a scope still waiting for its
+            # first gated cut has rows to write.
+            if raw >= self.start:
+                for stream in self.streams:
+                    stream.flush(self.sequence)
+            self.staged = time if self.pending else None
+            return
         if self.streams:
             scan = CutScan(self.streams[0], self.transitions is not None)
             for stream in self.streams:
                 stream.cut(cut, raw, time, self.rows, self.scope, scan)
-        transitions = cut.body["book_transitions"]
         scope_books = self.rows
         if raw >= self.start and "activity" in self.groups:
             for transition in transitions:
@@ -415,6 +427,7 @@ class Collector:
             edge = self.next_edge
             candidates = [x for x in (boundary, edge) if x is not None and x <= time]
             if not candidates:
+                self.quiet_until = min([x for x in (boundary, edge) if x is not None], default=2**256)
                 break
             at = min(candidates)
             if boundary == at:
