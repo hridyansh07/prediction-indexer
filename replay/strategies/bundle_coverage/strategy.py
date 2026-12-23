@@ -37,6 +37,7 @@ class Coverage:
         )
         # The interval engine owns scopes, status, evidence and the rows.
         self.engine = IntervalEngine(self.snapshot, self.writer)
+        self.start = int(self.snapshot["config"]["start_ns"])
         self.end = int(self.snapshot["config"]["end_ns"])
         self.sequence = -1
         self.window = None
@@ -81,7 +82,7 @@ class Coverage:
             self.terminal = True
             return
         require(cut.kind == "cut")
-        origin = plain(cut.body["origin"])
+        origin = cut.body["origin"]
         raw_time = int(
             origin["start_ns"] if origin["kind"] == "window" else origin["visible_ns"]
         )
@@ -103,14 +104,14 @@ class Coverage:
                 "group range",
             )
             require(
-                raw_time >= int(self.snapshot["config"]["start_ns"])
+                raw_time >= self.start
                 or self.snapshot["config"]["lower_bound"] == "expand_to_window_start",
                 "group before requested start",
             )
-        t = max(raw_time, int(self.snapshot["config"]["start_ns"]))
+        t = max(raw_time, self.start)
         require(self.engine.time <= t < self.end, "coverage time order")
         if origin["kind"] == "window":
-            self.window = origin
+            self.window = plain(origin)
         self.engine.cut(cut, raw_time, t)
         self.engine.count_trades(cut, raw_time)
 

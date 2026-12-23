@@ -501,6 +501,26 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.coordinator.queue.claim("stranger", {
             "kind": "replay", "environment": codes.environment(), "packages": [], "build_key": None, "events": [], "slots": 1})["job"], "x")
 
+    def test_the_largest_event_goes_out_first_unless_another_is_held_or_urgent(self):
+        self.ready([self.groups[0]])
+        queue = self.coordinator.queue
+        with queue._write():
+            queue.db.execute("DELETE FROM jobs WHERE kind = 'replay'")
+            for n, (size, priority) in enumerate(((10, 0), (30, 0), (20, 0), (5, 1))):
+                queue.db.execute(
+                    "INSERT INTO packages (package, bundle_id, build_key, event_input, bytes, needs, created)"
+                    " SELECT ?, ?, build_key, event_input, ?, needs, created FROM packages LIMIT 1",
+                    (f"{n}" * 64, f"b{n}", size))
+                queue.db.execute(
+                    "INSERT INTO jobs (job, kind, bundle_id, package, build_key, name, document, code, environment,"
+                    " priority, state, created, updated) VALUES (?, 'replay', ?, ?, ?, 'x', '{}', 'c', ?, ?, 'queued', 0, 0)",
+                    (f"job{n}", f"b{n}", f"{n}" * 64, KEY, codes.environment(), priority))
+
+        def claim(held=()):
+            return queue.claim("w", {"kind": "replay", "environment": codes.environment(), "packages": list(held),
+                                     "build_key": None, "events": [], "slots": 9})["job"]
+        self.assertEqual([claim(), claim(["0" * 64]), claim(), claim()], ["job3", "job0", "job1", "job2"])
+
     def test_a_builder_gets_only_the_events_it_holds(self):
         self.submit(groups=[self.groups[1]])
         self.assertIsNone(self.claim(self.client("old-index"), "build", events=["f" * 64]))

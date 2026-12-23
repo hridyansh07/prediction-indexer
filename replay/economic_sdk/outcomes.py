@@ -25,6 +25,9 @@ class Leg:
     keys: frozenset[str]
 
 
+_COVERS = {}   # question -> complete sets; scopes of one event mostly offer the same books
+
+
 class OutcomeScope:
     """Set algebra only. Exhaustive coverage is required for partitions."""
 
@@ -120,44 +123,56 @@ class OutcomeScope:
         ]
 
     def complete_sets(self, book_keys, *, max_legs=4, limit=4096):
-        if (
-            type(max_legs) is not int
-            or max_legs < 1
-            or type(limit) is not int
-            or limit < 0
-        ):
+        if type(max_legs) is not int or max_legs < 1 or type(limit) is not int or limit < 0:
             raise ValueError("invalid complete-set bounds")
+        # Every exact cover holds exactly one leg with any given outcome, so branching on one
+        # uncovered outcome finds each cover once, whichever outcome is chosen; the last leg is a lookup.
         by_shape = {}
         for book in sorted(set(book_keys)):
             leg = self.leg(book)
             if leg is not None and self.spaces[leg.shape_id].coverage == "EXHAUSTIVE":
                 by_shape.setdefault(leg.shape_id, []).append(leg)
+        asked = (max_legs, limit, tuple((shape, self.spaces[shape].keys, tuple((leg.book, leg.keys) for leg in legs))
+                                        for shape, legs in sorted(by_shape.items())))
+        if asked in _COVERS:   # scopes of one event mostly offer the same books
+            return list(_COVERS[asked])
         result = []
         for shape, legs in sorted(by_shape.items()):
-            all_keys = frozenset(self.spaces[shape].keys)
-            candidates = {
-                key: [leg for leg in legs if key in leg.keys] for key in all_keys
-            }
+            keys = self.spaces[shape].keys
+            counts = {key: 0 for key in keys}
+            for leg in legs:
+                for key in leg.keys:
+                    if key in counts:
+                        counts[key] += 1
+            # Rarest outcome = lowest bit, so the next outcome to cover is one integer operation away.
+            bit = {key: 1 << i for i, key in enumerate(sorted(counts, key=lambda k: (counts[k], k)))}
+            full, exact, cover = (1 << len(bit)) - 1, {}, {b: [] for b in bit.values()}
+            for leg in legs:
+                if not leg.keys <= counts.keys():
+                    continue   # never a subset of what remains; the old search skipped it too
+                mask = sum(bit[key] for key in leg.keys)
+                exact.setdefault(mask, []).append(leg.book)
+                for key in leg.keys:
+                    cover[bit[key]].append((mask, leg.book))
 
-            def search(remaining, chosen, candidates=candidates):
-                if not remaining:
-                    result.append(tuple(sorted(chosen)))
-                    if len(result) > limit:
-                        raise ValueError("complete-set limit exceeded")
+            def search(remaining, chosen, left):
+                if left == 1 or remaining == 0:
+                    found = exact.get(remaining, ()) if remaining else ((),)
+                    for book in found:
+                        result.append(tuple(sorted(chosen + (book,) if remaining else chosen)))
+                        if len(result) > limit:
+                            raise ValueError("complete-set limit exceeded")
                     return
-                if len(chosen) == max_legs:
-                    return
-                # The least-covered outcome prunes gaps and large sibling lists.
-                eligible = {
-                    k: [leg for leg in candidates[k] if leg.keys <= remaining]
-                    for k in remaining
-                }
-                pivot = min(remaining, key=lambda k: (len(eligible[k]), k))
-                for leg in eligible[pivot]:
-                    search(remaining - leg.keys, chosen + (leg.book,))
+                for mask, book in cover[remaining & -remaining]:
+                    if mask & remaining == mask:
+                        search(remaining ^ mask, chosen + (book,), left - 1)
 
-            search(all_keys, ())
-        return sorted(result)
+            search(full, (), max_legs)
+        result.sort()
+        if len(_COVERS) >= 64:
+            _COVERS.clear()
+        _COVERS[asked] = tuple(result)
+        return result
 
 
 # Identity keys avoid hashing a snapshot's nested JSON. Strong owners prevent id

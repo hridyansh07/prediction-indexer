@@ -246,10 +246,39 @@ def pairs(values):
     return result
 
 
+def _canonical_row(data):
+    """The value of a line that is exactly its own canonical encoding, else ``None``.
+
+    Re-encoding the parsed value to the very same bytes proves that the strict parse
+    below would accept the line and return the same value: a repeated key, a constant
+    such as NaN, an integer outside 64 bits or any other spelling changes the bytes.
+    """
+    global _orjson
+    if _orjson is None:
+        try:
+            import orjson as _orjson
+        except ImportError:
+            _orjson = False
+    if not _orjson:
+        return None
+    try:
+        value = _orjson.loads(data)
+        return value if _orjson.dumps(value, option=_CANONICAL_LINE) == data else None
+    except (ValueError, TypeError):
+        return None
+
+
+_CANONICAL_LINE = 1 << 10 | 1 << 5  # orjson.OPT_APPEND_NEWLINE | orjson.OPT_SORT_KEYS
+
+
 def decode(data, limit):
     """Strict JSON for configuration/output readers: duplicate keys and NaN or
     Infinity constants are rejected. The stream Decoder uses orjson.loads."""
     require(type(data) is bytes and len(data) <= limit, "entry limit")
+    if data[-1:] == b"\n":  # an evidence row; documents take the strict parse
+        value = _canonical_row(data)
+        if value is not None:
+            return value
     try:
         return json.loads(
             data, object_pairs_hook=pairs, parse_constant=lambda _: require(False)
@@ -371,6 +400,30 @@ class Book:
             prices = (heapq.nlargest if s == 0 else heapq.nsmallest)(n, occupied)
         return tuple((p, quantities[p]) for p in prices)
 
+    def quantity(self, side, price):
+        """Quantity atoms resting at ``price``; 0 when the level is absent."""
+        return self._quantities[SIDES[side]][price] if self.validity == "usable" else 0
+
+    def reach(self, side, atoms):
+        """The best-first levels a walk of ``atoms`` can touch: ``levels(side)`` cut
+        after the level that completes ``atoms``, or all of it when it never does."""
+        if self.validity != "usable":
+            return ()
+        s = SIDES[side]
+        best, quantities = self._best[s], self._quantities[s]
+        if best is None:
+            return ()
+        if quantities[best] >= atoms:
+            return ((best, quantities[best]),)
+        result = []
+        for price in sorted(self._occupied[s], reverse=s == 0):
+            quantity = quantities[price]
+            result.append((price, quantity))
+            atoms -= quantity
+            if atoms <= 0:
+                break
+        return tuple(result)
+
     def _top(self, s):
         best = self._best[s]
         if self.validity != "usable" or best is None:
@@ -422,9 +475,10 @@ class Book:
                 require(0 <= p <= limit, "price outside plan scale")
                 quantities[p] = int(quantity)
                 occupied.add(p)
-            # Publisher ladders are ascending: best bid last, best ask first.
+            # Publisher ladders are ascending; ``reach`` trusts the best price, so
+            # take it from the prices themselves and not from their order.
             if ladder:
-                self._best[s] = int(ladder[-1 if s == 0 else 0][0])
+                self._best[s] = max(occupied) if s == 0 else min(occupied)
 
     def _operations(self, operations):
         limit, dense, best = self._limit, self._dense, self._best
@@ -532,7 +586,7 @@ class Decoder:
 
     def __init__(self, run_id, attempt_id, expected_initial, max_entry_bytes, *, sections=SECTIONS):
         global _orjson
-        if _orjson is None:
+        if not _orjson:
             import orjson as _orjson
 
         self.run_id, self.attempt_id = run_id, attempt_id

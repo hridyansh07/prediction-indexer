@@ -18,9 +18,14 @@ DISPOSITIONS = ("observed", "applied", "duplicate", "not_authority", "invalidate
 WINDOW_REASONS = {"lane_missing", "lane_invalid", "lane_not_expected", "visible_clock_regression"}
 
 
+def _owned(value):
+    """A parsed wire object without a copy: each record is a fresh tree nobody mutates."""
+    return value if value is None or type(value) is dict else plain(value)
+
+
 def status(book):
-    """Detached copy of the fields coverage keeps from a live, in-place Book."""
-    return book.validity, plain(book.reason), plain(book.as_of)
+    """The fields coverage keeps from a live, in-place Book; never the book itself."""
+    return book.validity, _owned(book.reason), _owned(book.as_of)
 
 
 def availability(usable, required, uncaptured):
@@ -84,10 +89,17 @@ class IntervalEngine:
                 k = (transition["key"]["instrument"], transition["key"]["orientation"])
                 self.evidence[k] = (why, window)
                 changed.add(k)
+        books, live = self.books, cut.books
         for transition in cut.body["book_transitions"]:
-            k = (transition["key"]["instrument"], transition["key"]["orientation"])
-            self.books[k] = status(cut.books[k])
-            changed.add(k)
+            k = transition["key"]
+            k = (k["instrument"], k["orientation"])
+            new, prior = status(live[k]), books[k]
+            books[k] = new
+            # An open row's fields are exactly this status and the window
+            # evidence (added above), so an equal status re-derives equal rows
+            # and equal member counts. Only its source moved; that is kept.
+            if new[0] != prior[0] or new[1] != prior[1]:
+                changed.add(k)
         if changed:
             self._evaluate(t, changed)
 

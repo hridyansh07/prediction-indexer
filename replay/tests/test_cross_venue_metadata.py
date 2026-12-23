@@ -308,6 +308,20 @@ class SDKMetadataBoundaryTests(unittest.TestCase):
         else: desc["padding"]=text
         return h,s,snapshot
 
+    def test_a_run_takes_the_admitted_size_once_and_other_questions_are_asked_again(self):
+        from types import SimpleNamespace
+        from replay.economic_sdk import entity_tables
+        def strategy(snapshot): return SimpleNamespace(experiment=SimpleNamespace(experiment_sha256="e"),snapshot_sha256=snapshot)
+        asked=[]
+        def measure(s,snapshot=None,plans=None):
+            asked.append(s.snapshot_sha256); return {"entities.json":len(asked)}
+        with patch.object(entity_tables,"preflight",measure), patch.dict(entity_tables._ADMITTED,clear=True):
+            entity_tables.admit(strategy("a"))
+            self.assertEqual(entity_tables.admitted(strategy("b"),None,None),{"entities.json":2})
+            self.assertEqual(entity_tables.admitted(strategy("a"),None,None),{"entities.json":1})
+            self.assertEqual(entity_tables.admitted(strategy("a"),None,None),{"entities.json":3})
+        self.assertEqual(asked,["a","b","a"])
+
     def test_exact_real_and_control_bound_and_one_byte_over(self):
         from replay.economic_sdk.entity_tables import preflight,table_chunks,write_table,entity_rows
         from replay.streams.protocol import ProtocolError

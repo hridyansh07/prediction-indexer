@@ -9,6 +9,9 @@ from .contract import ACCOUNT, SCALE, SETTLEMENT, TRIGGER_SIZE, UNIT, Inputs
 from .output import MultiMarketReader, validate_content
 
 
+GROSS_NONPOSITIVE = Observation(EVALUATED, value_class="GROSS_NONPOSITIVE", context_free=True)
+
+
 class SameVenueMultiMarket(MultiMarketReader):
     name = "same_venue_multi_market"
 
@@ -67,22 +70,23 @@ class SameVenueMultiMarket(MultiMarketReader):
         if metadata.mixed_quotes:
             return Observation("ECONOMICS_UNKNOWN", (reason({"kind": "mixed_quote_assets"}),),
                                context_free=True)
+        # A non-positive gross opens nothing: neither payload nor quotes are ever written.
+        gross = size * UNIT - sum([native_amount(fill.cost, e.price_scale + e.quantity_scale)
+                                   for fill, e in zip(fills, economics)])
+        if gross <= 0:
+            return GROSS_NONPOSITIVE
         rows, fee_legs = [], []
         for outcome, leg, fill, e in zip(metadata.outcome_assets, metadata.fee_legs, fills, economics):
             rows.append({"outcome_asset": dict(outcome),
                          "cost_e36": str(native_amount(fill.cost, e.price_scale + e.quantity_scale)),
                          "quote_delta_e36": None, "received_e36": None, "charges": [], "assessment_ids": []})
             fee_legs.append(dict(leg._asdict(), fill=fill))
-        gross = size * UNIT - sum(int(row["cost_e36"]) for row in rows)
         payload = {"gap_gross": str(gross), "gap_net": None, "gross_scale": SCALE, "net_scale": SCALE,
                    "payout_floor_gross_e36": metadata.payout, "payout_floor_net_e36": None,
                    "native_legs": rows, "quote_asset": dict(metadata.quote_assets[0]),
                    "fee_status": "SKIPPED", "assumptions": [], "evidence": [],
                    "settlement_model": SETTLEMENT, "outcomes_provider": d["outcomes_provider"]}
         quotes = tuple(f.consumed for f in fills)
-        if gross <= 0:
-            return Observation(EVALUATED, value_class="GROSS_NONPOSITIVE", payload=payload,
-                               quotes=quotes, context_free=True)
         legs, unknown, assumptions, evidence = assess_net(
             self.bridge, experiment=context.experiment_sha256, scope=context.scope, basket=metadata.basket,
             size=size, time=context.time, sequence=context.sequence, fee_legs=fee_legs, account=ACCOUNT)

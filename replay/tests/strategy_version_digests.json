@@ -5,7 +5,7 @@
   },
   "replay.strategies.cross_venue_arbitrage": {
     "digest": "5005d863c3fe2bd3cccee74e6547069b38dde445834986f007fa25a624563c86",
-    "version": 1
+    "version": 2
   },
   "replay.strategies.cross_venue_implication_cover": {
     "digest": "bce7c649a1140f03956e4b683534de97bdd749a8ab42ab965071e45717a00ad2",

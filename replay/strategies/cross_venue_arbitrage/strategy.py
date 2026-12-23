@@ -10,6 +10,9 @@ from replay.economic_sdk import (BookRequirement, Requirements, Observation, fac
                                  EVALUATED, UNUSABLE, ONE_SIDED, DEPTH_LIMITED)
 
 
+GROSS_NONPOSITIVE = Observation(EVALUATED, value_class="GROSS_NONPOSITIVE", context_free=True)
+
+
 class CrossVenueArbitrage(CrossVenueReader):
     name = "cross_venue_arbitrage"
 
@@ -73,6 +76,12 @@ class CrossVenueArbitrage(CrossVenueReader):
             return Observation("VALUATION_UNKNOWN", tuple(reason({
                 "leg": i, "kind": "missing_valuation", "asset": metadata.quote_assets[i]})
                 for i in metadata.missing_valuation), context_free=True)
+        # A non-positive gross opens nothing, so its payload and quotes are never
+        # written: one shared result lets the runtime skip the whole commit.
+        gross = size * UNIT - sum([native_amount(fill.cost, e.price_scale + e.quantity_scale)
+                                   for fill, e in zip(fills, economics)])
+        if gross <= 0:
+            return GROSS_NONPOSITIVE
         rows, fee_legs = [], []
         for quote, outcome, leg, fill, e in zip(metadata.quote_assets, metadata.outcome_assets,
                                                metadata.fee_legs, fills, economics):
@@ -81,7 +90,6 @@ class CrossVenueArbitrage(CrossVenueReader):
                          "cost_e36": str(cost), "quote_delta_e36": None,
                          "received_e36": None, "charges": [], "assessment_ids": []})
             fee_legs.append(dict(leg._asdict(), fill=fill))
-        gross = size * UNIT - sum(int(row["cost_e36"]) for row in rows)
         payload = {"gap_gross": str(gross), "gap_net": None,
                    "gross_scale": SCALE, "net_scale": SCALE,
                    "payout_floor_gross_e36": metadata.payout, "payout_floor_net_e36": None,
@@ -89,9 +97,6 @@ class CrossVenueArbitrage(CrossVenueReader):
                    "settlement_model": SETTLEMENT, "outcomes_provider": d["outcomes_provider"],
                    "valuation": self.valuation}
         quotes = tuple(f.consumed for f in fills)
-        if gross <= 0:
-            return Observation(EVALUATED, value_class="GROSS_NONPOSITIVE", payload=payload,
-                               quotes=quotes, context_free=True)
         legs, unknown, assumptions, evidence = assess_net(
             self.bridge, experiment=context.experiment_sha256, scope=context.scope, basket=metadata.basket,
             size=size, time=context.time, sequence=context.sequence, fee_legs=fee_legs)
