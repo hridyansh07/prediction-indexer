@@ -10,6 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from archive.archiver.canonical import CanonicalArchiver
 from archive.canonical_restore import preflight_canonical_window
@@ -183,6 +184,61 @@ class WindowCacheTests(unittest.TestCase):
         self.assertEqual(list(self.cache.derivatives.iterdir()), [pins[0].directory])
         self.assertFalse(list(self.cache.leases.iterdir()))
         bundle._inspect(MATERIALIZER, pins[0], self.root / "inspect")
+
+    def overlapping(self, spans):
+        """Build bundles over these window spans at once; return how often each window was materialized."""
+        real, prepared, inside = bundle._materialize, [], set()
+        together = threading.Event()
+
+        def materialize(interval, store, materializer, remotes, *rest):
+            prepared.extend((remote.window_start_ns - BASE_NS) // WIDTH for remote in remotes)
+            inside.add(threading.get_ident())
+            if len(inside) == len(spans):
+                together.set()
+            together.wait(timeout=1.5)     # give the others time to start the same work
+            return real(interval, store, materializer, remotes, *rest)
+
+        def ensure(item):
+            index, (start, end) = item
+            with DerivativeCache(self.cache.root, self.cache.max_bytes).lease() as lease:
+                return self.ensure(f"b{index}", start, end, lease=lease), dict(lease.diagnostics)
+
+        expected = [self.ensure(f"b{index}", *span) for index, span in enumerate(spans)]
+        with mock.patch.object(bundle, "_materialize", materialize), ThreadPoolExecutor(len(spans)) as pool:
+            results = list(pool.map(ensure, enumerate(spans)))
+        for (actual, _), wanted in zip(results, expected, strict=True):
+            self.assert_same(actual, wanted)
+        return sorted(prepared), [diagnostics for _, diagnostics in results], together.is_set()
+
+    def test_bundles_built_together_prepare_a_shared_window_once(self):
+        prepared, diagnostics, _ = self.overlapping([(0, 3), (0, 3), (1, 4)])
+        self.assertEqual(prepared, [0, 1, 2, 3])
+        self.assertEqual(sum(d["misses"] for d in diagnostics), 4)
+        self.assertEqual(sum(d["hits"] for d in diagnostics), 5)
+
+    def test_bundles_without_a_shared_window_do_not_wait_for_each_other(self):
+        prepared, _, together = self.overlapping([(0, 2), (3, 5)])
+        self.assertEqual(prepared, [0, 1, 3, 4])
+        self.assertTrue(together)
+
+    def test_bundles_split_the_windows_they_share(self):
+        prepared, diagnostics, together = self.overlapping([(0, 4), (0, 4)])
+        self.assertEqual(prepared, [0, 1, 2, 3])
+        self.assertTrue(together)                      # both prepared windows at the same time
+        self.assertEqual(sum(d["misses"] for d in diagnostics), 4)
+
+    def test_a_killed_builder_does_not_block_its_windows(self):
+        code = ("import os,sys; from replay.jobs.derivative_cache import DerivativeCache\n"
+                "from replay.tests.test_derivative_cache import *\n"
+                "store = LocalObjectStore(sys.argv[2]); cache = DerivativeCache(sys.argv[1], 100000000)\n"
+                "remote = preflight_canonical_window(store, BASE_NS, WINDOW_SECONDS)\n"
+                "with cache.lease() as lease, lease.building(remote, bundle._describe(MATERIALIZER, Path(sys.argv[3]))):\n"
+                "    os._exit(0)\n")
+        subprocess.run([sys.executable, "-c", code, str(self.cache.root), str(self.canonical.root),
+                        str(self.root / "child")], check=True, timeout=30)
+        with self.cache.lease() as lease:
+            self.ensure("after", lease=lease)
+            self.assertEqual(lease.diagnostics["misses"], 1)
 
     def test_lru_eviction_preserves_live_lease_then_evicts_after_release(self):
         with self.cache.lease() as lease:

@@ -83,8 +83,7 @@ class ReferenceCorpusTests(unittest.TestCase):
             path = root / "spec.json"
             path.write_text(json.dumps(spec))
             self.assertEqual(load(path), spec)
-            args = dict(source={"commit": "offline-contract", "dirty": False},
-                        materializer_describe=b"offline producer", runner_config=b"{}")
+            args = dict(materializer_describe=b"offline producer")
             base = corpus_key(spec, **args)
             for group in spec["groups"]:
                 if "storage" in group["config"]:
