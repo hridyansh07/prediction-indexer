@@ -51,7 +51,7 @@ class BookView:
         view.bid_present, view.ask_present = self.bid_present, self.ask_present
         view.best_bid, view.best_ask = self.best_bid, self.best_ask
         view.fills, view.transformed, view.levels = self.fills, self.transformed, self.levels
-        view.ladders, view.best_changes = self.ladders, self.best_changes
+        view.ladders, view.best_changes = _NO_LADDERS, self.best_changes
         view.projection_unit, view.pair_counts = self.projection_unit, self.pair_counts
         view.crossed = self.crossed
         return view
@@ -108,13 +108,70 @@ def complement_ask(fill, unit):
                 tuple((unit - price, quantity) for price, quantity in fill.consumed))
 
 
+class LadderMirror:
+    """The retained ladder sides of one book as of the last processed cut.
+
+    Full ladders are needed only when a fill is priced, which is rare, but
+    pricing can concern the state *before* the cut in hand (a staged commit or a
+    scope boundary), and the decoder has already changed its book in place by
+    then. So the levels are mirrored, one dict write per operation, and sorted
+    into ladders only on demand.
+    """
+
+    __slots__ = ("sources", "native", "unit", "sides", "ladders", "charged")
+
+    def __init__(self, builder):
+        self.sources, self.native, self.unit = builder.ladders, builder.ladder_sides, builder.unit
+        self.sides = {side: {} for side in self.native}
+        self.ladders, self.charged = None, 0
+
+    def update(self, book, operations):
+        """Follow one cut: its operation lists, or ``None`` to read the whole book."""
+        self.ladders = None
+        if operations is None:
+            for side in self.native:
+                self.sides[side] = dict(book.levels(side))
+            return
+        for batch in operations:
+            for operation in batch:
+                levels = self.sides.get(operation["side"])
+                if levels is not None:
+                    price = int(operation["price"]["atoms"])
+                    quantity = book.quantity(operation["side"], price)
+                    if quantity:
+                        levels[price] = quantity
+                    else:
+                        levels.pop(price, None)
+
+    def read(self):
+        """``{side or transform: best-first ladder}``, as an eager view retains it."""
+        if self.ladders is None:
+            ladders = {side: tuple(sorted(levels.items(), reverse=side == "bid"))
+                       for side, levels in self.sides.items()}
+            for source in self.sources:
+                if source not in ladders:
+                    ladders[source] = complement_ladder(ladders[_LADDER_SIDES[source]], self.unit)
+            self.ladders = ladders
+        return self.ladders
+
+    def shape(self):
+        """``(ladders, pairs)`` an eager view would retain, for the unchanged state charge."""
+        ladders, pairs = 0, 0
+        for levels in self.sides.values():
+            ladders, pairs = ladders + 1, pairs + len(levels)
+        for source in self.sources:
+            if source not in self.sides:
+                ladders, pairs = ladders + 1, pairs + len(self.sides[_LADDER_SIDES[source]])
+        return ladders, pairs
+
+
 class ViewBuilder:
     """Builds views for one book key from its static union requirement."""
 
     __slots__ = ("sides", "sizes", "sizes_atoms", "transforms", "unit", "ladders",
-                 "ladder_sides", "ages")
+                 "ladder_sides", "ages", "detached")
 
-    def __init__(self, requirement, plan, *, ages=False):
+    def __init__(self, requirement, plan, *, ages=False, detached=False):
         quantity_unit = 10 ** int(plan["quantity_scale"])
         self.sides = requirement.sides
         self.sizes = requirement.sizes_contracts
@@ -123,6 +180,7 @@ class ViewBuilder:
         self.unit = 10 ** int(plan["price_scale"])
         self.ladders = requirement.ladders
         self.ages = ages
+        self.detached = detached  # the owner keeps a LadderMirror; views carry no ladder
         # Retained ladders depend on every level of their source side, even
         # when a deep touch leaves all fixed-size fills unchanged.
         self.ladder_sides = frozenset(_LADDER_SIDES[source] for source in self.ladders)
@@ -139,7 +197,9 @@ class ViewBuilder:
         """
         reuse = (prior is not None and sides is not None and book.validity == "usable"
                  and prior.validity == "usable")
-        if reuse and not self.ladders:
+        ladder_sides = () if self.detached else self.ladder_sides
+        ladders = () if self.detached else self.ladders
+        if reuse and not ladders:
             for side in self.sides:
                 if side in sides and not beyond(prior.fills[side], side, sides[side]):
                     break
@@ -147,13 +207,13 @@ class ViewBuilder:
                 return prior.moved(last_change)
         fills, presence, best, levels = {}, {}, {}, 0
         pair_counts = [0, 0]
-        retained = {} if self.ladders else _NO_LADDERS
+        retained = {} if ladders else _NO_LADDERS
         for side in self.sides:
             if reuse and (side not in sides or beyond(prior.fills[side], side, sides[side])):
                 fills[side] = prior.fills[side]
                 presence[side] = prior.present(side)
                 best[side] = prior.best_bid if side == "bid" else prior.best_ask
-                if side in self.ladder_sides:
+                if side in ladder_sides:
                     old = prior.ladders[side]
                     # Refresh full depth independently of the fixed fills.
                     # Equal ladders keep their identity for epochs and retries.
@@ -162,9 +222,9 @@ class ViewBuilder:
                 pair_counts[side == "ask"] = prior.pair_counts[side == "ask"]
             else:
                 side_levels, side_fills = (
-                    read_side if side in self.ladder_sides or not hasattr(book, "reach")
+                    read_side if side in ladder_sides or not hasattr(book, "reach")
                     else read_reach)(book, side, self.sizes_atoms)
-                if side in self.ladder_sides:
+                if side in ladder_sides:
                     old = prior.ladders.get(side) if prior is not None else None
                     # Keep the prior object for an equal ladder (identity checks downstream).
                     retained[side] = old if old == side_levels else side_levels
@@ -196,7 +256,7 @@ class ViewBuilder:
                 fills["ask"], prior, "ask", "kalshi_complement_bid")
             levels += pair_counts[1]
         for transform, side in (("kalshi_complement_ask", "bid"), ("kalshi_complement_bid", "ask")):
-            if transform in self.ladders:
+            if transform in ladders:
                 # Reused while its source ladder is the identical object.
                 previous = prior.ladders.get(transform) if prior is not None else None
                 retained[transform] = (
@@ -209,7 +269,7 @@ class ViewBuilder:
             source: (prior.best_changes[source] if prior is not None
                      and prior.ladders[source][:1] == retained[source][:1]
                      else last_change if book.validity != "not_initialized" else None)
-            for source in self.ladders} if self.ages else _NO_AGES
+            for source in ladders} if self.ages else _NO_AGES
         return BookView(book.validity, plain(book.reason), last_change,
                         presence.get("bid", False), presence.get("ask", False),
                         best.get("bid"), best.get("ask"), fills, transformed, levels, retained,

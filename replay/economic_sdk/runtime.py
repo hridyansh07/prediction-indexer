@@ -43,7 +43,7 @@ from replay.economic_sdk.output import Layout, aggregate_files, group_of, row_co
 from replay.economic_sdk.storage import configured_storage
 from replay.economic_sdk.types import CONTROL, EVALUATED, REAL, BookRequirement, Context, GameRequirement, Observation
 from replay.economic_sdk.game import ANCHORS, Timeline, binding as game_binding, episode_game, game_policy
-from replay.economic_sdk.views import ViewBuilder, quote_ages, touched_sides, unavailable_view
+from replay.economic_sdk.views import LadderMirror, ViewBuilder, quote_ages, touched_sides, unavailable_view
 from replay.fees.lazy import assessment_json
 from replay.preparation import digest, encoded
 from replay.strategy_sdk import LineWriter, plain
@@ -187,10 +187,14 @@ class Runtime:
         if self.game is not None:
             self.budget.charge(game_cost)
         self.builders = {}
+        self.mirrors = {}  # book -> its LadderMirror; probes keep eager per-view ladders
+        probes = self.fill is not None and self.fill.probes is not None
         for key, requirement in sorted(requirements.books.items()):
             require(key in self.plans and type(requirement) is BookRequirement, "book requirement")
-            self.builders[key] = ViewBuilder(requirement, self.plans[key],
-                                             ages=self.fill is not None and self.fill.probes is not None)
+            detached = self.fill is not None and not probes and bool(requirement.ladders)
+            self.builders[key] = ViewBuilder(requirement, self.plans[key], ages=probes, detached=detached)
+            if detached:
+                self.mirrors[key] = LadderMirror(self.builders[key])
         self.profile = None
         if requirements.profile is not None:
             from replay.economic_sdk.profile import Collector
@@ -283,6 +287,8 @@ class Runtime:
                 start = self.clock.start
                 for key, builder in self.builders.items():
                     self._set_view(key, builder.build(cut.books[key], start))
+                    if key in self.mirrors:
+                        self._mirror(key, cut.books[key], None)
                 for key in self.rings:
                     self._ring_append(key, start, self.views[key])
                 if self.profile is not None:
@@ -320,12 +326,20 @@ class Runtime:
             if raw < self.clock.start:
                 affected.update(self.entities)
             moves = []
+            operations = {}
+            if self.mirrors:
+                for transition in cut.body["book_transitions"]:
+                    key = transition["key"]
+                    operations.setdefault((key["instrument"], key["orientation"]), []).append(
+                        transition["decision"].get("operations"))
             for key, sides in changed.items():
                 builder = self.builders.get(key)
                 if builder is not None:
                     old = self.views.get(key)
                     new = builder.build(cut.books[key], time, old, sides)
-                    self._set_view(key, new)
+                    self._set_view(key, new, old)
+                    if key in self.mirrors:
+                        self._mirror(key, cut.books[key], None if sides is None else operations[key])
                     moves.append((key, sides, old, new))
                     if key in self.rings:
                         self.staged_books.add(key)
@@ -465,7 +479,35 @@ class Runtime:
             self._retain_staged(entity_id, (observation, skew), count_instantaneous=False)
 
     # -- views and history ---------------------------------------------------
-    def _set_view(self, key, view):
+    def _mirror(self, key, book, operations):
+        """Follow one book change; bump the ladder epoch exactly when a retry could notice.
+
+        Epochs are compared only for a trigger-positive entity without a live
+        fill, and only since its last pricing. While one watches this book, equal
+        ladders keep the epoch; otherwise nobody compares and any value will do.
+        """
+        mirror, fill_state = self.mirrors[key], self.fill_state
+        watched = fill_state and any(entity in fill_state and fill_state[entity][1] != FILL_LIVE
+                                     for entity in self.live.get(key, ()))
+        before = mirror.read() if watched else None
+        mirror.update(book, operations)
+        if not watched or mirror.read() != before:
+            self.epochs[key] = self.epochs.get(key, 0) + 1
+        ladders, pairs = mirror.shape()
+        charge = (pairs * (bounds.PAIR + bounds.SLOT)
+                  + ladders * (bounds.CONTAINER + bounds.SLOT))
+        self.budget.replace(mirror.charged, charge)
+        mirror.charged = charge
+
+    def _laddered(self, entity, time):
+        """The entity's current views with their ladders attached."""
+        views = self._views(entity, time)
+        for key, view in zip(entity.legs, views):
+            if not view.ladders and key in self.mirrors:
+                view.ladders = self.mirrors[key].read()
+        return views
+
+    def _set_view(self, key, view, old=None):
         if self.probes is not None:
             # Every same-time intermediate compares with the last *committed*
             # best quote, so a changed-then-restored best has no apparent age reset.
@@ -488,10 +530,11 @@ class Runtime:
                                     for source, ladder in view.ladders.items()):
                 # Ladders are interned, so an unchanged epoch means identical ladders.
                 self.epochs[key] = self.epochs.get(key, 0) + 1
-        cost = bounds.view_cost(view, len(self.builders[key].sizes))
-        self.budget.replace(self.view_costs.get(key, 0), cost)
+        if old is None or view.fills is not old.fills:  # else BookView.moved: same charge
+            cost = bounds.view_cost(view, len(self.builders[key].sizes))
+            self.budget.replace(self.view_costs.get(key, 0), cost)
+            self.view_costs[key] = cost
         self.views[key] = view
-        self.view_costs[key] = cost
 
     def _ring_append(self, key, time, view):
         ring = self.rings[key]
@@ -916,7 +959,7 @@ class Runtime:
                 self._close_episodes([(key, time, reason, False)])
             else:
                 hit = crossed(episode.fill.kill, self.fill_specs[entity.id][0].sources,
-                              self._views(entity, time))
+                              self._laddered(entity, time))
                 if hit is None:
                     self._update_episode(episode, time, observation, skew)
                     return
@@ -931,7 +974,7 @@ class Runtime:
         if state is not None and state[1] != FILL_LIVE and state[2] == epochs:
             return  # identical ladders give the identical no-fill result
         spec, maxima = self.fill_specs[entity.id]
-        views = self._views(entity, time)
+        views = self._laddered(entity, time)
         strategy = self.strategy
         priced = price(self.fill, spec,
                        tuple(view.ladders[source] for view, source in zip(views, spec.sources)),
@@ -1185,7 +1228,7 @@ class Runtime:
             }
             if episode.fill is not None:
                 episode.fill.json["end_books"] = end_books(
-                    self.fill_specs[episode.entity][0].sources, self._views(entity, end))
+                    self.fill_specs[episode.entity][0].sources, self._laddered(entity, end))
                 row["fill"] = episode.fill.json
                 if self.strategy.probe_decision_evidence:
                     row["flags"] = self.strategy.fill_flags(entity, episode.fill.json["ages"])

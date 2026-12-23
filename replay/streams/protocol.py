@@ -371,6 +371,10 @@ class Book:
             prices = (heapq.nlargest if s == 0 else heapq.nsmallest)(n, occupied)
         return tuple((p, quantities[p]) for p in prices)
 
+    def quantity(self, side, price):
+        """Quantity atoms resting at ``price``; 0 when the level is absent."""
+        return self._quantities[SIDES[side]][price] if self.validity == "usable" else 0
+
     def reach(self, side, atoms):
         """The best-first levels a walk of ``atoms`` can touch: ``levels(side)`` cut
         after the level that completes ``atoms``, or all of it when it never does."""
