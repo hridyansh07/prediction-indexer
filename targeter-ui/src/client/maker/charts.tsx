@@ -12,7 +12,6 @@ import {
   CELLS,
   cents,
   clock,
-  decimals,
   exact,
   isNegative,
   isZero,
@@ -115,30 +114,59 @@ const axisMoney = (value: number, step: number) => {
 const negate = (value: string) =>
   isZero(value) ? value : value.startsWith('-') ? value.slice(1) : `-${value}`;
 
-/** Each line starts where the one above ended, so the last bar must meet the net. */
+/** Where the money went, to the cent. Hovering over an amount shows every digit. */
 export function Bridge({ figures }: { figures: Figures }) {
-  const lines = MONEY_LINES.map((line) => {
-    const raw = figures[line.key] ?? '0';
-    return { ...line, value: FEE_KEYS.has(line.key) ? negate(raw) : raw };
+  const amount = (value: string) => ({
+    value,
+    text: money(value),
+    title: `$${exact(value)}`,
   });
+  return (
+    <Cascade
+      unit="Dollars"
+      lines={MONEY_LINES.map((line) => {
+        const raw = figures[line.key] ?? '0';
+        return {
+          ...line,
+          ...amount(FEE_KEYS.has(line.key) ? negate(raw) : raw),
+        };
+      })}
+      total={{
+        name: figures.net === null ? 'Known part only' : 'Net result',
+        ...amount(figures.conditional),
+      }}
+    />
+  );
+}
+
+interface CascadeAmount {
+  name: string;
+  value: string;
+  text: string;
+  /** The exact amount, shown on hover. */
+  title: string;
+}
+
+/** Each line starts where the one above ended, so the last bar must meet the total. */
+export function Cascade({
+  unit,
+  lines,
+  total,
+}: {
+  unit: string;
+  lines: (CascadeAmount & { key: string; note: string })[];
+  total: CascadeAmount;
+}) {
   let at = 0;
   const bars = lines.map((line) => {
     const start = at;
     at += plot(line.value);
     return { start, end: at };
   });
-  const net = plot(figures.conditional);
+  const net = plot(total.value);
   const low = Math.min(0, net, ...bars.flatMap((b) => [b.start, b.end]));
   const high = Math.max(0, net, ...bars.flatMap((b) => [b.start, b.end]));
   const x = (v: number) => ((v - low) / (high - low || 1)) * 100;
-  const places = Math.min(
-    8,
-    Math.max(
-      2,
-      ...lines.map((l) => decimals(l.value)),
-      decimals(figures.conditional),
-    ),
-  );
   const zero = <span className="mk-zero" style={{ left: `${x(0)}%` }} />;
   const bar = (start: number, end: number, name: string) => (
     <span
@@ -155,7 +183,7 @@ export function Bridge({ figures }: { figures: Figures }) {
         <tr>
           <th>Line</th>
           <th>Chart</th>
-          <th>Dollars</th>
+          <th>{unit}</th>
         </tr>
       </thead>
       <tbody>
@@ -172,20 +200,22 @@ export function Bridge({ figures }: { figures: Figures }) {
                 isNegative(line.value) ? 'neg' : 'pos',
               )}
             </td>
-            <td className="mk-num">{exact(line.value, places)}</td>
+            <td className="mk-num" title={line.title}>
+              {line.text}
+            </td>
           </tr>
         ))}
       </tbody>
       <tfoot>
         <tr>
-          <th scope="row">
-            {figures.net === null ? 'Known part only' : 'Net result'}
-          </th>
+          <th scope="row">{total.name}</th>
           <td className="mk-track" aria-hidden="true">
             {zero}
             {bar(0, net, 'net')}
           </td>
-          <td className="mk-num">{exact(figures.conditional, places)}</td>
+          <td className="mk-num" title={total.title}>
+            {total.text}
+          </td>
         </tr>
       </tfoot>
     </table>
@@ -412,6 +442,8 @@ export function Matrix({
 
 export interface BarRow {
   key: string;
+  /** Starts a group of rows on the same scale. */
+  heading?: string;
   name: ReactNode;
   value: number;
   text: string;
@@ -433,6 +465,7 @@ export function Bars({
     <ul className="mk-bars">
       {rows.map((row) => (
         <li key={row.key} title={row.note}>
+          {row.heading && <b className="mk-bars-head">{row.heading}</b>}
           <span className="mk-bars-name">{row.name}</span>
           <span className="mk-track" aria-hidden="true">
             <span className="mk-zero" style={{ left: `${x(0)}%` }} />

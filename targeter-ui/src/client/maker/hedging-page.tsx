@@ -55,10 +55,10 @@ export function HedgingPage() {
               )}
             </Section>
             <Section
-              title="Why orders were held back"
-              note="How often each check said no. The strategy checks many times a second, so these count checks, not orders. The report does not separate refused quotes from refused hedges."
+              title="Why hedges were held back"
+              note="How often each check said no to a hedge or to selling back. Each fill can be checked many times. Quotes that were not posted are on the Orders page."
             >
-              <Refusals blocks={slice.blocks} />
+              <Refusals blocks={slice.hedge_blocks} />
             </Section>
           </>
         )}
@@ -138,7 +138,13 @@ const explain = (r: StageRow) => {
   return [stageNote(r.stage), ...refused.map((t) => `${t}.`)].join(' ');
 };
 
-export function Refusals({ blocks }: { blocks: Record<string, number> }) {
+export function Refusals({
+  blocks,
+  name = reasonName,
+}: {
+  blocks: Record<string, number>;
+  name?: (reason: string) => string;
+}) {
   const rows = Object.entries(blocks).sort(
     (a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1),
   );
@@ -147,7 +153,7 @@ export function Refusals({ blocks }: { blocks: Record<string, number> }) {
     <Bars
       rows={rows.map(([reason, n]) => ({
         key: reason,
-        name: reasonName(reason),
+        name: name(reason),
         value: plot(String(n)),
         text: count(n),
       }))}

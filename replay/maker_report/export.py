@@ -21,6 +21,7 @@ from replay.streams.protocol import choice, decode, obj, require
 
 from . import VERSION
 from .collect import dec, hedge_time, merge_stages, notice_row, ratio, stage_rows, stage_table
+from .observed import Observed, moves
 
 COMBOS = tuple(product(DIRECTIONS, SCENARIOS, CELLS, PATHS))
 SIZES = "filled paired on_time exited held pending imputed missed flagged late5 late30 raw5 raw30".split()
@@ -89,7 +90,7 @@ class Slice:
     def __init__(self):
         self.games = {}     # event -> {family: summary}
         self.unhedged = {}  # event -> event summary
-        self.stages, self.resolved, self.blocks = {}, [], Counter()
+        self.stages, self.resolved, self.observed = {}, [], Observed()
         self.notices, self.linkage = [], {}
 
 
@@ -137,6 +138,9 @@ class Report:
                 notices = [notice_row(t, kind, body, start or 0) for t, kind, body in run.notices[path]]
                 unhedged = got.get((path, "unhedged", "event"))
                 self._collect(game, direction, scenario, cell, path, run, families, unhedged, notices)
+                quoting, observed = {f: run.result.quoting[path, f] for f in FAMILIES[:3]}, Observed()
+                observed.add(event.event_id, run.episodes[path], quoting, families)
+                seen = observed.body(path)
                 shown = figures(summary)
                 table.append([direction, scenario, cell_name(cell), path, *(shown[c] for c in RUN_COLUMNS[4:-1]),
                               summary["incomplete"]])
@@ -144,7 +148,7 @@ class Report:
                     summary=shown | self._risk(summary), shares=shares(summary), incomplete=summary["incomplete"],
                     families={f: figures(families[f]) for f in FAMILIES[:3]},
                     unhedged=unhedged and dict(net=dec(unhedged["net"]), conditional=dec(unhedged["conditional"])),
-                    blocks=dict(sorted(summary["blocks"].items())), notices=notices,
+                    **{name: seen[name] for name in ("quoting", "quote_blocks", "hedge_blocks")}, notices=notices,
                     excluded_s=dec(summary["excluded_ns"], 9),
                     stages=stage_rows(stage_table(run.episodes[path])),
                     hedge_time=hedge_time([r for e in run.episodes[path] for r in e["resolved"]]),
@@ -179,7 +183,7 @@ class Report:
             part.unhedged[event] = unhedged
         merge_stages(part.stages, stage_table(run.episodes[path]))
         part.resolved += [r for e in run.episodes[path] for r in e["resolved"]]
-        part.blocks.update(families["event"]["blocks"])
+        part.observed.add(event, run.episodes[path], {f: run.result.quoting[path, f] for f in FAMILIES[:3]}, families)
 
     @staticmethod
     def _risk(summary):
@@ -289,7 +293,7 @@ class Report:
                     unhedged={k: dec(v) for k, v in total([part.unhedged[e] for e in counted]).items()
                               if k in ("net", "conditional")} if cell == BASE else None,
                     stages=stage_rows(part.stages), hedge_time=hedge_time(part.resolved),
-                    blocks=dict(sorted(part.blocks.items())),
+                    **part.observed.body(path),
                     risk=self._block_risk(part, counted), quality=self._quality(part, counted, whole, direction),
                     notices=sorted(part.notices, key=lambda n: (n["game"], Fraction(n["at"]))),
                     columns=GAME_COLUMNS, games=rows)
@@ -436,7 +440,8 @@ def _order(e, start, event):
         late_paired=dec(e["size"]["paired"] - e["size"]["on_time"], 6),
         money={k: dec(v) for k, v in e["money"].items()}, result=dec(e["result"]), open_cost=dec(e["open_cost"]),
         fills=[dict(row=f["row"], at=at(f["at"]), price=price(f["price"]), qty=dec(f["qty"], 6), fee=dec(f["fee"]),
-                    mode=f["mode"], flags=f["flags"], hedge_ask=price(f["hedge_ask"]), local_bid=price(f["local_bid"]))
+                    mode=f["mode"], flags=f["flags"], hedge_ask=price(f["hedge_ask"]), local_bid=price(f["local_bid"]),
+                    quoted_hedge=price(f["quoted_hedge"]), rested_s=dec(f["rested"], 9), marks=_marks(f))
                for f in e["fills"]],
         attempts=[dict(row=a["row"], id=a["id"], stage=a["stage"], side=a["side"].lower(), market=a["market"],
                        of=event.side(a["market"], a["book"]),
@@ -446,6 +451,17 @@ def _order(e, start, event):
                        best=price(a["result"]["h1"]), outcome=a["result"]["reason"],
                        taken=[dict(price=price(p), qty=dec(q, 6), fee=dec(fee)) for p, q, fee in a["result"]["taken"]])
                   for a in e["attempts"]])
+
+
+def _marks(fill):
+    """The four displayed prices at each horizon, with the move against or for us on both venues."""
+    rows, names = [], ("bid", "ask", "reason", "hedge_bid", "hedge_ask", "hedge_reason")
+    for horizon, sides in sorted(moves(fill).items()):
+        got = dict(zip(names, fill["marks"][horizon], strict=True))
+        rows.append(dict(after_s=dec(horizon, 9),
+                         **{k: v if k.endswith("reason") else dec(v, 4) for k, v in got.items()},
+                         maker_move=dec(sides[0][0], 4), hedge_move=dec(sides[1][0], 4)))
+    return rows
 
 
 # -- gates --------------------------------------------------------------------------------

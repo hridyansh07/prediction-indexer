@@ -205,6 +205,42 @@ export const reasonName = from({
   end: 'Game ended',
   ok: 'Filled in full',
 });
+/** The same checks on a new quote, where `miss` means it crossed the book. */
+export const quoteReasonName = (reason: string) =>
+  reason === 'miss' ? 'Would have traded at once' : reasonName(reason);
+const CANCELLED: Record<string, string> = {
+  ok: 'Outbid by someone else',
+  margin: 'Edge became too small',
+  depth: 'Too few contracts left to hedge',
+  stale: 'Prices became too old',
+  book: 'Order book missing or crossed',
+  partial: 'Filled in part, or a fill elsewhere in the market',
+  quantity: 'Position limit reached',
+  capital: 'Capital limit reached',
+  loss: 'Loss limit reached',
+  stop: 'Trading stopped',
+  end: 'Game about to end',
+  recovery: 'Recording broke off',
+};
+/** What took a posted order out of the book, other than filling completely. */
+export const endingName = (how: string, reason: string) => {
+  if (how === 'censored')
+    return reason === 'recovery'
+      ? 'Unknown: the recording broke off'
+      : `Unknown: ${reasonName(reason).toLowerCase()}`;
+  if (how === 'rejected')
+    return `Refused on arrival: ${quoteReasonName(reason).toLowerCase()}`;
+  return CANCELLED[reason] ?? reasonName(reason);
+};
+/** Why a price after a fill could not be read, following a count. */
+export const missingName = from({
+  origin: 'without a price at the fill',
+  empty: 'with nobody on that side',
+  book: 'with the book missing or crossed',
+  stale: 'with prices too old',
+  route: 'with the market gone',
+  end: 'after the end of the game',
+});
 export const noticeName = (kind: string, reason: string) =>
   kind === 'stop'
     ? reason === 'deadline'

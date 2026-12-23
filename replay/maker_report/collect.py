@@ -13,10 +13,10 @@ from pathlib import Path
 from replay.economic_sdk import bounds
 from replay.economic_sdk.storage import stored_lines
 from replay.strategies.hedged_maker.accounting import FEES, GROSS, Ledger
-from replay.strategies.hedged_maker.output import (FAMILIES, PATHS, QUANTITY, ROWS, STAGES, outcome_legs, read_result,
-                                                   reconciler)
+from replay.strategies.hedged_maker.output import (FAMILIES, PATHS, QUANTITY, ROWS, STAGES, outcome_legs,
+                                                   read_manifest, read_result, reconciler)
 from replay.strategies.hedged_maker.risk import CASH, Outcomes
-from replay.streams.protocol import decode, require
+from replay.streams.protocol import ProtocolError, decode, require
 
 UNITS = {venue: atom // 10**12 for venue, atom in QUANTITY.items()}  # native quantity atom in 10^-6 contracts
 CAPITAL_BINS = 120
@@ -97,26 +97,45 @@ def read_run(root, event, protocol_sha256=None):
         event.check(manifest, rows, reader)
         seen.update(rows=rows, reserved=reader.reserved)
 
-    result = read_result(root, expected_protocol=protocol_sha256, reconcile=check)
-    end, notices, used = _timeline(root, result)
+    try:
+        result = read_result(root, expected_protocol=protocol_sha256, reconcile=check)
+    except ProtocolError as error:
+        if _predates(root):
+            raise ProtocolError("results were written before fill observations existed: replay this game "
+                                "with the current strategy") from error
+        raise
+    end, notices, used, marks = _timeline(root, result)
     require(event.end in (None, end), "run does not end with its snapshot window")
     start = end if event.start is None else event.start
-    return Run(result, _episodes(seen["rows"], seen["reserved"], event, result), notices,
+    return Run(result, _episodes(seen["rows"], seen["reserved"], marks, event, result), notices,
                {p: {v: _binned(used[p, v], start, end) for v in QUANTITY} for p in PATHS})
 
 
+def _predates(root):
+    """Whether readable rows lack the closing ``quoting`` rows, which every current run has."""
+    try:
+        stream = read_manifest(root)["stream"]
+        return not any(b'"kind":"quoting"' in line for line in stored_lines(Path(root), ROWS, stream, bounds.MAX_LINE))
+    except (ProtocolError, OSError):
+        return False
+
+
 def _timeline(root, result):
-    """(end, {path: stops and breaches}, {(path, venue): capital rows}) in one pass."""
-    notices, capital = {p: [] for p in PATHS}, {(p, v): [] for p in PATHS for v in QUANTITY}
+    """(end, {path: stops and breaches}, {(path, venue): capital rows}, {fill row: {horizon: prices}})."""
+    notices, capital, marks = {p: [] for p in PATHS}, {(p, v): [] for p in PATHS for v in QUANTITY}, {}
     for payload in stored_lines(Path(root), ROWS, result.manifest["stream"], bounds.MAX_LINE):
-        if any(kind in payload for kind in (b'"kind":"stop"', b'"kind":"breach"', b'"kind":"capital"')):
+        if any(b'"kind":"%b"' % kind in payload for kind in (b"stop", b"breach", b"capital", b"mark")):
             row = decode(payload, bounds.MAX_LINE)
             now, body = int(row["t_ns"]), row["body"]
             if row["kind"] == "capital":
                 capital[row["path"], body["venue"]].append((now, int(body["high"]), int(body["end"])))
+            elif row["kind"] == "mark":
+                marks.setdefault(int(body["fill"]), {})[int(body["horizon_ns"])] = tuple(
+                    body[k] if k.endswith("reason") else body[k] and int(body[k])
+                    for k in "bid ask reason hedge_bid hedge_ask hedge_reason".split())
             elif row["kind"] in ("stop", "breach"):
                 notices[row["path"]].append((now, row["kind"], body))
-    return int(decode(payload, bounds.MAX_LINE)["t_ns"]), notices, capital
+    return int(decode(payload, bounds.MAX_LINE)["t_ns"]), notices, capital, marks
 
 
 def _binned(rows, start, end):
@@ -138,7 +157,7 @@ def _binned(rows, start, end):
 
 # -- maker orders and their hedges ------------------------------------------------------
 
-def _episodes(rows, reserved, event, result):
+def _episodes(rows, reserved, marks, event, result):
     """Every filled maker order with its hedges, per path, in order of first fill."""
     grouped = {p: [] for p in PATHS}
     for row in rows:
@@ -148,7 +167,7 @@ def _episodes(rows, reserved, event, result):
     outcomes = event.outcomes(shape, used) if rows else None
     done = {}
     for path, mine in grouped.items():
-        done[path] = [_episode(path, n, part, reserved, outcomes) for n, part in enumerate(_split(mine))]
+        done[path] = [_episode(path, n, part, reserved, marks, outcomes) for n, part in enumerate(_split(mine))]
         _reconcile(done[path], result, path)
     return done
 
@@ -179,10 +198,9 @@ def _split(rows):
     return list(groups.values())
 
 
-def _episode(path, number, rows, reserved, outcomes):
+def _episode(path, number, rows, reserved, marks, outcomes):
     """Replay the rows of one maker order through the strategy's own ledger."""
     ledger = Ledger(outcomes)
-    marks = _marks(rows, reserved, path)
     legs = {(leg.market, leg.book, leg.claim): leg for leg in outcomes.legs.values()}
     fills, attempts, times, resolved = [], {}, {}, []
     for row in rows:
@@ -190,13 +208,13 @@ def _episode(path, number, rows, reserved, outcomes):
         if row["kind"] == "fill":
             n, own = int(row["n"]), legs[body["market"], tuple(body["book"]), body["claim"]]
             qty = int(body["qty"]) * UNITS[own.venue]
-            h0, bid0 = marks.get((n, "BUY")), marks.get((n, "SELL"))
+            h0, bid0, rested = (body[k] and int(body[k]) for k in ("h0", "bid0", "rested_ns"))
             ledger.fill(n, now, int(body["id"]), own, int(body["price"]), qty, int(body["fee"]), h0, bid0,
                         imputed=body["mode"] == "imputed")
             times[n] = now
             fills.append(dict(row=n, order=int(body["id"]), at=now, price=int(body["price"]), qty=qty,
                               fee=int(body["fee"]), mode=body["mode"], flags=body["flags"], hedge_ask=h0,
-                              local_bid=bid0))
+                              local_bid=bid0, rested=rested, quoted_hedge=int(body["hedge_best"]), marks=marks[n]))
         elif row["kind"] == "attempt":
             sale = body["book"] is not None and tuple(body["book"]) == own.book
             lots = [(lot, size // 10**12) for lot, size in reserved[path, int(body["id"])]]
@@ -235,20 +253,6 @@ def _episode(path, number, rows, reserved, outcomes):
         status=_status(size), money=money, result=sum(money[n] for n in GROSS) - sum(money[n] for n in FEES),
         open_cost=sum(lot.qty * lot.price for lot in ledger.lots.values()) * CASH, size=size, fills=fills,
         attempts=list(attempts.values()), resolved=resolved)
-
-
-def _marks(rows, reserved, path):
-    """{(lot, side): price} seen when the lot filled; the wire carries it on hedge results."""
-    side, marks = {}, {}
-    own = tuple(next(r["body"]["book"] for r in rows if r["kind"] == "fill"))
-    for row in rows:
-        body = row["body"]
-        if row["kind"] == "attempt":
-            side[body["id"]] = "SELL" if body["book"] is not None and tuple(body["book"]) == own else "BUY"
-        elif row["kind"] == "result":
-            for (lot, _), mark in zip(reserved[path, int(body["id"])], body["h0"]):
-                marks[lot, side[body["id"]]] = None if mark is None else int(mark)
-    return marks
 
 
 def _status(size):

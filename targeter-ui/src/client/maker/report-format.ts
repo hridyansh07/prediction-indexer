@@ -1,8 +1,8 @@
-// The closed browser report written by `replay.maker_report` (format version 1).
+// The closed browser report written by `replay.maker_report` (format version 2).
 // Money and sizes arrive as exact decimal strings. This file only checks shapes and
 // formats text; it never adds results up or judges them.
 
-export const REPORT_VERSION = 1;
+export const REPORT_VERSION = 2;
 
 export type Direction = 'make_pm' | 'make_k';
 export type Scenario = 'on' | 'off';
@@ -52,7 +52,7 @@ export interface BlockSummary {
 }
 
 export interface ReportIndex {
-  version: 1;
+  version: 2;
   kind: 'maker_report_index';
   strategy: string;
   source: {
@@ -164,6 +164,56 @@ export interface HedgeTime {
   }[];
 }
 
+interface Amount {
+  total: Decimal;
+  average: Decimal | null;
+}
+
+/** What fills were worth against the hedge: when posted, lost while waiting, when filled. */
+export interface Edge {
+  fills: number;
+  missing: number;
+  contracts: Decimal;
+  quoted: Amount;
+  waiting: Amount;
+  at_fill: Amount;
+}
+
+/** Average price move some seconds after a fill. Below zero is always against us. */
+export interface MoveRow {
+  side: 'maker' | 'hedge';
+  after_s: Decimal;
+  fills: number;
+  orders: number;
+  games: number;
+  contracts: Decimal;
+  total: Decimal;
+  average: Decimal | null;
+  missing: number;
+  missing_reasons: Record<string, number>;
+  thin: boolean;
+}
+
+export interface QuotingRow {
+  orders: number;
+  filled_orders: number;
+  rested: number;
+  rested_s: Decimal;
+  per_hour: Decimal | null;
+  endings: {
+    filled: number;
+    cancelled: Record<string, number>;
+    rejected: Record<string, number>;
+    censored: Record<string, number>;
+  };
+}
+
+export interface Quoting {
+  quoting: Record<Family | 'event', QuotingRow>;
+  quote_blocks: Record<string, number>;
+  hedge_blocks: Record<string, number>;
+}
+
 export interface Notice {
   kind: 'stop' | 'breach';
   at: Decimal;
@@ -175,7 +225,7 @@ export interface Notice {
   lot: number | null;
 }
 
-export interface Slice {
+export interface Slice extends Quoting {
   kind: 'maker_report_slice';
   block: Block;
   direction: Direction;
@@ -193,7 +243,8 @@ export interface Slice {
   unhedged: { net: Decimal | null; conditional: Decimal } | null;
   stages: StageRow[];
   hedge_time: HedgeTime;
-  blocks: Record<string, number>;
+  edge: Edge;
+  moves: MoveRow[];
   risk: {
     peaks: Record<string, { value: Decimal; game: string } | null>;
     voids: {
@@ -304,17 +355,29 @@ export interface OrderStory {
     flags: string[];
     hedge_ask: Decimal | null;
     local_bid: Decimal | null;
+    quoted_hedge: Decimal;
+    rested_s: Decimal | null;
+    marks: {
+      after_s: Decimal;
+      bid: Decimal | null;
+      ask: Decimal | null;
+      reason: string;
+      hedge_bid: Decimal | null;
+      hedge_ask: Decimal | null;
+      hedge_reason: string;
+      maker_move: Decimal | null;
+      hedge_move: Decimal | null;
+    }[];
   }[];
   attempts: Attempt[];
 }
 
-export interface RunPath {
+export interface RunPath extends Quoting {
   summary: Figures;
   shares: Record<string, Decimal | null>;
   incomplete: boolean;
   families: Record<Family, Figures>;
   unhedged: { net: Decimal | null; conditional: Decimal } | null;
-  blocks: Record<string, number>;
   notices: Notice[];
   excluded_s: Decimal;
   stages: StageRow[];
@@ -401,8 +464,6 @@ export function exact(value: Decimal, places = 0): string {
   return `${negative ? MINUS : ''}${grouped(whole)}${tail ? `.${tail}` : ''}`;
 }
 
-export const decimals = (value: Decimal) => value.split('.')[1]?.length ?? 0;
-
 /** Dollars to the cent. Amounts under half a cent say so instead of reading as zero. */
 export function money(value: Decimal | null | undefined): string {
   if (value == null) return 'Unknown';
@@ -442,6 +503,28 @@ export const cents = (value: Decimal | null | undefined) =>
   value == null
     ? 'none'
     : `${Number((Number(value) * 100).toFixed(2)).toString()}¢`;
+
+/** A price change in cents. Changes under half a hundredth say so instead of reading as zero. */
+export function signedCents(value: Decimal | null | undefined): string {
+  if (value == null) return 'none';
+  const change = Number(value) * 100;
+  if (change === 0) return '0.00¢';
+  const sign = change < 0 ? MINUS : '+';
+  const size = Math.abs(change);
+  return size < 0.005 ? `${sign}<0.01¢` : `${sign}${size.toFixed(2)}¢`;
+}
+
+export const rate = (value: Decimal | null) =>
+  value === null ? 'None' : Number(value).toFixed(2);
+
+/** A long stretch of time, such as "19 h 43 min". */
+export function duration(value: Decimal): string {
+  const minutes = Math.floor(Number(value) / 60);
+  if (minutes < 1) return seconds(value);
+  return minutes < 60
+    ? `${minutes} min`
+    : `${count(Math.floor(minutes / 60))} h ${minutes % 60} min`;
+}
 
 export function seconds(value: Decimal | null | undefined): string {
   if (value == null) return 'none';

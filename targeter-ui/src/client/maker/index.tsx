@@ -6,6 +6,7 @@ import { GamePage } from './game-page';
 import { GamesPage } from './games-page';
 import { HedgingPage } from './hedging-page';
 import { MakerLayout } from './layout';
+import { OrdersPage } from './orders-page';
 import { ResultsPage } from './results-page';
 import { RiskPage } from './risk-page';
 
@@ -15,6 +16,7 @@ export default function MakerReport() {
       <Route element={<MakerLayout />}>
         <Route index element={<DecisionPage />} />
         <Route path="results" element={<ResultsPage />} />
+        <Route path="orders" element={<OrdersPage />} />
         <Route path="hedging" element={<HedgingPage />} />
         <Route path="risk" element={<RiskPage />} />
         <Route path="games" element={<GamesPage />} />

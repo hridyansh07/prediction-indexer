@@ -63,7 +63,7 @@ their drawer closes.
 - `/targets` — compatibility redirect to `/`
 - `/history` — one grouped row per historically selected bundle
 - `/decisions` — latest complete run's candidate decision funnel
-- `/maker` — hedged maker study: decision, results, hedging, risk and data, games
+- `/maker` — hedged maker study: decision, results, orders, hedging, risk and data, games
 
 Legacy Event Universe and operations paths redirect to the corresponding new
 routes.

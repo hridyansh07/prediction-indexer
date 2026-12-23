@@ -58,7 +58,10 @@ export function ResultsPage() {
           <>
             <Caveats slice={slice} />
             <Headline slice={slice} />
-            <Section title="Where the money went">
+            <Section
+              title="Where the money went"
+              note="Rounded to the cent, so lines may miss the total by a cent or two. Hover over an amount for every digit."
+            >
               <Bridge figures={slice.totals.event} />
             </Section>
           </>

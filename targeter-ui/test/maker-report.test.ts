@@ -14,7 +14,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reportFile } from '../maker-report-plugin.js';
 import { ticks } from '../src/client/maker/charts.js';
+import { endingName } from '../src/client/maker/labels.js';
 import {
+  duration,
   exact,
   gateLimit,
   gateValue,
@@ -27,6 +29,7 @@ import {
   seconds,
   selectGames,
   share,
+  signedCents,
   signedMoney,
   sliceName,
   unpack,
@@ -98,6 +101,33 @@ test('reads a report the exporter just wrote', (t) => {
   );
   assert.equal(run.paths.N.summary.conditional, shown[0].row.conditional);
   assert.equal(run.paths.N.capital.kalshi.length, 120);
+  // The observations the Orders page draws.
+  assert.deepEqual(
+    slice.moves.map((m) => `${m.side} ${m.after_s}`),
+    ['maker', 'hedge'].flatMap((s) => ['1', '5', '30'].map((h) => `${s} ${h}`)),
+  );
+  assert.ok(slice.moves.every((m) => m.thin && m.fills > 0));
+  assert.ok(
+    Math.abs(
+      Number(slice.edge.quoted.total) +
+        Number(slice.edge.waiting.total) -
+        Number(slice.edge.at_fill.total),
+    ) < 1e-9,
+  );
+  for (const quoting of [slice.quoting, run.paths.N.quoting])
+    for (const row of Object.values(quoting)) {
+      const { filled, ...others } = row.endings;
+      const left = Object.values(others).flatMap((n) => Object.values(n));
+      assert.equal(
+        left.reduce((sum, n) => sum + n, filled),
+        row.orders,
+      );
+    }
+  assert.ok(Object.keys(slice.quote_blocks).length > 0);
+  assert.ok(slice.hedge_blocks && !('blocks' in slice));
+  const fill = run.paths.N.orders[0].fills[0];
+  assert.ok(Number(fill.quoted_hedge) > 0);
+  assert.equal(fill.marks.length, 3);
 });
 
 test('refuses unknown versions, kinds and damaged files', () => {
@@ -105,8 +135,8 @@ test('refuses unknown versions, kinds and damaged files', () => {
   const good = { version: REPORT_VERSION, kind: 'maker_report_index' };
   assert.deepEqual(parseReport(text(good), 'index', 'x'), good);
   assert.throws(
-    () => parseReport(text({ ...good, version: 2 }), 'index', 'index.json'),
-    (e: ReportError) => e.reason === 'version' && /version 2/.test(e.message),
+    () => parseReport(text({ ...good, version: 1 }), 'index', 'index.json'),
+    (e: ReportError) => e.reason === 'version' && /version 1/.test(e.message),
   );
   assert.throws(() => parseReport(text(good), 'slice', 'x'), /wrong kind/);
   assert.throws(() => parseReport('<html>', 'index', 'x'), /not a report/);
@@ -126,6 +156,30 @@ test('shows exact amounts and never rounds a loss to zero', () => {
   assert.equal(seconds('0.1'), '100 ms');
   assert.equal(seconds('5025'), '1:23:45');
   assert.equal(plural(1, 'game'), '1 game');
+});
+
+test('shows price moves with their sign and never as a false zero', () => {
+  assert.equal(signedCents('0.038302'), '+3.83¢');
+  assert.equal(signedCents('-0.0115'), '−1.15¢');
+  assert.equal(signedCents('-0.00003'), '−<0.01¢');
+  assert.equal(signedCents('0'), '0.00¢');
+  assert.equal(signedCents(null), 'none');
+  assert.equal(duration('71011.09'), '19 h 43 min');
+  assert.equal(duration('60'), '1 min');
+  assert.equal(duration('12.5'), '12.5 s');
+});
+
+test('names why an order left the book', () => {
+  assert.equal(endingName('cancelled', 'ok'), 'Outbid by someone else');
+  assert.equal(endingName('cancelled', 'fee'), 'Fee unknown');
+  assert.equal(
+    endingName('rejected', 'miss'),
+    'Refused on arrival: would have traded at once',
+  );
+  assert.equal(
+    endingName('censored', 'recovery'),
+    'Unknown: the recording broke off',
+  );
 });
 
 test('states gates the way the evaluator compares them', () => {

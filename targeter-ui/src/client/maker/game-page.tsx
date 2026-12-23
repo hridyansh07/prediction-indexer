@@ -11,6 +11,7 @@ import {
 } from './charts';
 import { day } from './games-page';
 import { Refusals, Stages } from './hedging-page';
+import { OrderEndings } from './orders-page';
 import {
   Loading,
   PageTitle,
@@ -24,7 +25,6 @@ import {
   cents,
   clock,
   count,
-  decimals,
   DIRECTIONS,
   exact,
   isNegative,
@@ -35,6 +35,7 @@ import {
   ReportError,
   seconds,
   share,
+  signedCents,
   signedMoney,
   size,
   unpack,
@@ -52,6 +53,7 @@ import {
   flagName,
   MONEY_LINES,
   noticeName,
+  quoteReasonName,
   reasonName,
   sportName,
   stageName,
@@ -233,10 +235,21 @@ function Run({ path, game }: { path: RunPath; game: GameDocument }) {
           <Stages rows={path.stages} />
         </Section>
         <Section
-          title="Why orders were held back"
+          title="Why hedges were held back"
+          note="These count checks, not hedges."
+        >
+          <Refusals blocks={path.hedge_blocks} />
+        </Section>
+      </div>
+      <div className="mk-pair even">
+        <Section title="Why orders ended">
+          <OrderEndings row={path.quoting.event} />
+        </Section>
+        <Section
+          title="Why quotes were not posted"
           note="These count checks, not orders."
         >
-          <Refusals blocks={path.blocks} />
+          <Refusals blocks={path.quote_blocks} name={quoteReasonName} />
         </Section>
       </div>
     </>
@@ -259,11 +272,10 @@ function Order({
     const value = order.money[l.key];
     return value === undefined || isZero(value) ? [] : [{ ...l, value }];
   });
-  const places = Math.max(
-    2,
-    ...lines.map((l) => decimals(l.value)),
-    decimals(order.result),
+  const amount = (value: string) => (
+    <b title={`$${exact(value)}`}>{money(value)}</b>
   );
+  const first = order.fills[0];
   const flags = [...new Set(order.fills.flatMap((f) => f.flags))];
   return (
     <article className="mk-order-card" aria-label={`Order ${order.number + 1}`}>
@@ -297,9 +309,13 @@ function Order({
         Bought {size(order.filled)} of “
         {order.bought ?? order.market.split(':')[1]}” at {cents(order.price)} on{' '}
         {maker}, {clock(order.opened)} into the game.{' '}
-        {order.fills[0]?.hedge_ask
-          ? `The hedge on ${hedge} was offered at ${cents(order.fills[0].hedge_ask)} at that moment. `
-          : 'The hedge price at that moment is not in the output. '}
+        {first.rested_s !== null &&
+          `The order had waited ${seconds(first.rested_s)}. `}
+        The hedge on {hedge} cost {cents(first.quoted_hedge)} when it was posted
+        and{' '}
+        {first.hedge_ask
+          ? `${cents(first.hedge_ask)} at the fill. `
+          : 'could not be read at the fill. '}
         {order.took_s !== null && `Done after ${seconds(order.took_s)}.`}
         {!isZero(order.open_cost) &&
           ` ${money(order.open_cost)} stayed at risk.`}
@@ -310,14 +326,12 @@ function Order({
           {lines.map((l) => (
             <li key={l.key} title={l.note}>
               <span>{l.name}</span>
-              <b>
-                {exact(FEE_KEYS.has(l.key) ? `-${l.value}` : l.value, places)}
-              </b>
+              {amount(FEE_KEYS.has(l.key) ? `-${l.value}` : l.value)}
             </li>
           ))}
           <li className="sum">
             <span>Result</span>
-            <b>{exact(order.result, places)}</b>
+            {amount(order.result)}
           </li>
         </ul>
       )}
@@ -326,6 +340,7 @@ function Order({
           Model notes: {flags.map(flagName).join(', ')}.
         </p>
       )}
+      <After order={order} maker={maker} hedge={hedge} />
       <details className="mk-details">
         <summary>Ledger rows for this order</summary>
         <div
@@ -400,6 +415,83 @@ function Order({
         </div>
       </details>
     </article>
+  );
+}
+
+/** Both prices 1, 5 and 30 seconds after every fill of one order. */
+function After({
+  order,
+  maker,
+  hedge,
+}: {
+  order: OrderStory;
+  maker: string;
+  hedge: string;
+}) {
+  const price = (
+    value: string | null,
+    move: string | null,
+    reason: string,
+    start: string | null,
+  ) => (
+    <td>
+      {value === null
+        ? reason === 'ok'
+          ? 'nobody there'
+          : reasonName(reason).toLowerCase()
+        : cents(value)}
+      {value !== null && (
+        <small className={isNegative(move) ? 'neg' : ''}>
+          {start === null ? 'no price at the fill' : signedCents(move)}
+        </small>
+      )}
+    </td>
+  );
+  return (
+    <details className="mk-details">
+      <summary>Prices after the fill</summary>
+      <p className="mk-note">
+        The best price to sell back and to hedge, and the change since the fill.
+        Below zero is against us.
+      </p>
+      <div
+        className="mk-scroll"
+        tabIndex={0}
+        role="region"
+        aria-label="Prices after the fill"
+      >
+        <table className="mk-ledger">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Sell back on {maker}</th>
+              <th scope="col">Hedge on {hedge}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {order.fills.flatMap((f) => [
+              <tr key={f.row}>
+                <th scope="row">{clock(f.at)}, at the fill</th>
+                <td>{cents(f.local_bid)}</td>
+                <td>{cents(f.hedge_ask)}</td>
+              </tr>,
+              ...f.marks.map((m) => (
+                <tr key={`${f.row}+${m.after_s}`}>
+                  <th scope="row">{seconds(m.after_s)} later</th>
+                  {price(m.bid, m.maker_move, m.reason, f.local_bid)}
+                  {price(
+                    m.hedge_ask,
+                    m.hedge_move,
+                    m.hedge_reason,
+                    f.hedge_ask,
+                  )}
+                </tr>
+              )),
+            ])}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 

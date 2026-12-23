@@ -48,18 +48,31 @@ reads it.
 - **Net result** is the strategy's floor: contracts left open are valued at the worst
   normal end of the game (spec §5). It is not realized profit.
 - **Edge when filled** compares our price with the hedge price at the moment the fill
-  was confirmed. Prices that moved while the order waited are already inside it, so
-  a small or negative edge can hide adverse selection.
+  was confirmed. Prices that moved while the order waited are already inside it.
+- **Edge when posted** uses the hedge price the order was posted against. The change
+  while it waited is the difference, so posted plus change equals edge when filled,
+  exactly. All three cover every fill with a readable hedge price and come before fees.
+  The money line of the same name covers only contracts that were later hedged.
+- **Prices after a fill** are read 1, 5 and 30 seconds later. Below zero always means
+  against us: on the venue where we bought, the best bid for our side fell; on the hedge
+  venue, the best ask for the other side rose. Averages are weighted by contracts. A
+  reading is missing when either price was: `origin` had none at the fill, `empty` had
+  nobody on that side, and `book`, `stale`, `route` and `end` are the strategy's own
+  reasons (spec §7). `thin` means fewer filled orders or games than the study requires.
+- **Filled orders per hour** divides orders with a fill by the time orders waited in the
+  book. Two orders waiting at once count twice.
+- An order that filled in part and then left counts under the reason it left.
 - **Not hedged** is the same floor without hedges. It charges each fill its worst
   outcome, so it is always a large loss. It does not say what an unhedged maker earns.
 - If one game has unknown exposure, the total is unknown (`null`). `conditional` holds
   the known part and is labelled that way.
-- Refusal counts are checks, not orders, and mix refused quotes with refused hedges,
-  because the strategy keeps one counter.
+- Refusal counts are checks, not orders. `quote_blocks` holds refused maker orders,
+  `hedge_blocks` refused hedges and exits.
 
-## Format, version 1
+## Format, version 2
 
-Every file has `version: 1` and a `kind`. Readers refuse anything else. A change to the
+Version 2 added quote terms, later prices, order endings and the two refusal counts.
+Every file has `version: 2` and a `kind`. Readers refuse anything else. A change to the
 fields needs a new version. The same input gives the same bytes. Money and contracts are
 exact decimal strings, times are seconds since the recorded window opened, and shares
 are rounded to six places.
@@ -68,9 +81,9 @@ are rounded to six places.
 |---|---|---|
 | `index.json` | `maker_report_index` | source label, limits, study minimums, verdicts, one overview row per direction, fee, delay and fill assumption, and the list of games |
 | `decision/<block>.json` | `maker_report_decision` | the evaluator's verdicts, every gate with its measured value and limit, the ones that decided, ranges, leave-one-out totals |
-| `slices/<block>/<direction>.<fee>.<delays>.<path>.json` | `maker_report_slice` | sums over eligible games: money, markets, sports, hedge stages, hedge times, refusals, risk, data quality, stops, and one row per game |
+| `slices/<block>/<direction>.<fee>.<delays>.<path>.json` | `maker_report_slice` | sums over eligible games: money, markets, sports, hedge stages, hedge times, edges, later prices, order endings, refusals, risk, data quality, stops, and one row per game |
 | `games/<key>/game.json` | `maker_report_game` | the game, its markets, and the result of all sixty views |
-| `games/<key>/<direction>.<fee>.<delays>.json` | `maker_report_run` | one run: each filled order with its fills, hedge tries and money, plus capital through the game |
+| `games/<key>/<direction>.<fee>.<delays>.json` | `maker_report_run` | one run: each filled order with its fills, later prices, hedge tries and money, plus order endings, refusals and capital through the game |
 | `manifest.json` | `maker_report_manifest` | SHA-256 and length of every other file |
 
 `<fee>` is `on` or `off`, `<delays>` is like `100-250` (posted order, then hedge, in ms),
@@ -85,7 +98,8 @@ event ID. Lists with `columns` hold one array per row in that order.
   verified summary.
 - An evaluation must name exactly these runs, this protocol and these thresholds. Its
   totals must equal the export's own sums.
-- An unknown gate, version or field stops the export.
+- An unknown gate, version or field stops the export. So do results written before the
+  strategy recorded its observations. Those games have to be replayed.
 - Files are written to `REPORT.partial` and renamed at the end. An existing directory is
   never overwritten.
 

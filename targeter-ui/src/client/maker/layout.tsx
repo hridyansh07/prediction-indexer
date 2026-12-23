@@ -105,6 +105,7 @@ function useTheme() {
 const PAGES = [
   { to: '/maker', name: 'Decision', end: true },
   { to: '/maker/results', name: 'Results' },
+  { to: '/maker/orders', name: 'Orders' },
   { to: '/maker/hedging', name: 'Hedging' },
   { to: '/maker/risk', name: 'Risk and data' },
   { to: '/maker/games', name: 'Games' },

@@ -15,10 +15,11 @@ from pathlib import Path
 from random import Random
 
 from replay.preparation import encoded
-from replay.strategies.hedged_maker.accounting import Ledger
+from replay.strategies.hedged_maker.accounting import Ledger, Quoting
 from replay.strategies.hedged_maker.evaluate import THRESHOLDS, Game, evaluate
-from replay.strategies.hedged_maker.output import (BASE, CELLS, DIRECTIONS, FAMILIES, MS, PATHS, QUANTITY, SCENARIOS,
-                                                   SECOND, MakerWriter, outcome_legs, summary_body)
+from replay.strategies.hedged_maker.output import (BASE, CELLS, DIRECTIONS, FAMILIES, HORIZONS, HURDLE, LAST, MS, PATHS,
+                                                   QUANTITY, SCENARIOS, SECOND, MakerWriter, outcome_legs,
+                                                   quoting_bodies, summary_body)
 from replay.strategies.hedged_maker.risk import (CASH, HARD_AGE, KALSHI_MAKER, KALSHI_MAKER_FREE, KALSHI_TAKER,
                                                  MARKET_QTY, MONEY, ORDER_QTY, PM_MAKER, PM_TAKER, QTY, Outcomes, Risk)
 
@@ -46,6 +47,8 @@ STORIES = {
     ("held_out", "make_k"): dict(orders=(3, 6), edge=(200, 420), drift=(-20, 200), mix=(78, 12, 6, 2, 2),
                                  imputed=.04),
 }
+# Why orders that nobody took left the book, and how often.
+ENDS = ("ok margin depth stale book quantity miss".split(), (46, 34, 8, 5, 3, 2, 2))
 KINDS = ("clean", "retry", "final", "flatten", "late")
 
 
@@ -102,9 +105,10 @@ class Actor:
     def __init__(self, outcomes, legs, direction, scenario, cell, path, start):
         self.maker, self.hedge = DIRECTIONS[direction]
         self.outcomes, self.legs, self.scenario, self.path = outcomes, legs, scenario, path
-        self.lag, self.start = cell[1], start
+        self.post, self.lag, self.start, self.end = cell[0], cell[1], start, start + LENGTH
         self.slow = (cell[0] - 100 * MS) // (9 * MS) + (cell[1] - 100 * MS) // (6 * MS)  # drift from latency
-        self.ledger, self.risk = Ledger(outcomes), Risk(outcomes)
+        self.ledger, self.risk, self.quoting = Ledger(outcomes), Risk(outcomes), Quoting()
+        self.open = {}  # order -> [family, resting since, hedge quoted, contracts left]
         self.control = Ledger(outcomes) if cell == BASE else None
         self.log, self.orders, self.lots, self.sent = [], 0, 0, 0
         self.bound = PM_MAKER if self.maker == "polymarket" else KALSHI_MAKER if scenario == "on" else KALSHI_MAKER_FREE
@@ -124,21 +128,31 @@ class Actor:
                                          limit=e["limit"] * scale))
         self.risk.events.clear()
 
-    def place(self, t, leg, price, cap):
-        """Post ten contracts; None when a limit refuses them."""
+    def place(self, t, leg, price, cap, hedge):
+        """Post ten contracts against a hedge at ``hedge``; None when a limit refuses them."""
         if self.risk.entry(self.orders + 1, t, leg, price, ORDER_QTY, self.bound, self.hedge, cap, TAKER[self.hedge]):
             return None
         self.orders += 1
         for ledger in self.books():
             ledger.order(leg.family)
+        self.open[self.orders] = [leg.family, t + self.post, min(hedge, 10**4 - HURDLE - price), ORDER_QTY]
         return self.orders
 
-    def cancel(self, t, order):
+    def cancel(self, t, order, reason):
+        """The order leaves unfilled; ``miss`` means it crossed the book and never rested."""
+        family, since, *_ = self.open.pop(order)
+        if reason == "miss":
+            self.risk.block(family, reason)
+            self.quoting.end(family, "rejected", reason)
+        else:
+            self.quoting.end(family, "cancelled", reason, t - since)
         self.risk.terminate(order, t)
         self.drain(t)
 
-    def fill(self, t, order, leg, price, qty, h0, bid0, imputed=False, flags=(), fee=None):
+    def fill(self, t, order, leg, price, qty, h0, bid0, later, imputed=False, flags=(), fee=None):
+        """``later``: what happens to both prices after 1, 5 and 30 s, as in ``aftermath``."""
         self.lots += 1
+        rest = self.open[order]
         fee = maker_fee(self.maker, self.scenario, price, qty) if fee is None else fee
         stress = bool({"depth_limit", "flow_limit"} & set(flags))
         for ledger in self.books():
@@ -148,7 +162,15 @@ class Actor:
                                   qty=qty // UNIT[self.maker], mode="imputed" if imputed else "at",
                                   trade=None if imputed else [self.lots, 0, t],
                                   drop=None if imputed else [self.lots, 1, t],
-                                  fee=fee, flags=sorted(flags)), self.lots)
+                                  fee=fee, flags=sorted(flags), rested_ns=t - rest[1], hedge_best=rest[2],
+                                  hedge_last=rest[2], h0=h0, bid0=bid0), self.lots)
+        for horizon, step in zip(HORIZONS, later, strict=True):
+            self.emit(min(self.end, t + horizon), "mark", dict(
+                fill=self.lots, horizon_ns=horizon, **shown(bid0, h0, step if t + horizon < self.end else "end")))
+        rest[3] -= qty
+        if not rest[3]:
+            del self.open[order]
+            self.quoting.end(leg.family, "filled", rested_ns=t - rest[1])
         self.drain(t)
 
     def ioc(self, t, stage, own, leg, limit, best, levels, *, unknown=False):
@@ -184,7 +206,7 @@ class Actor:
         qty = self.ledger.available(own)
         lots, unit = self.ledger.allocate(own, qty), UNIT[leg.venue]
         self.sent += 1
-        self.risk.block(own.family, reason)
+        self.risk.block(own.family, reason, hedge=True)
         self._attempt(t, stage, leg.book, qty // unit, None, None, None, lots, reason)
         self._result(t, 0, qty // unit, [self.ledger.lots[lot].h0 for lot, _ in lots], None, [], reason)
 
@@ -207,11 +229,33 @@ class Actor:
         for venue, log in self.risk.capital.items():
             for t, high, last in log:
                 self.emit(t, "capital", dict(venue=venue, high=high, end=last))
+        for body in quoting_bodies(self.quoting, self.risk):
+            self.emit(end, "quoting", body)
         for mode, ledger, risk in (("policy", self.ledger, self.risk), ("unhedged", self.control, None)):
             for row in ledger.close(risk)["summaries"] if ledger else ():
                 if risk is None and row["family"] == "event":
                     row.update(peak_loss=0, peak_stress=0, peak_capital=[0, 0])
                 self.log.append([end, self.path, mode, "summary", summary_body(row, eligible), None])
+
+
+def shown(bid, ask, step):
+    """Displayed prices of the bought token and of the hedge, one tick wide, ``step`` after a fill."""
+    if type(step) is str:
+        return dict(bid=None, ask=None, reason=step, hedge_bid=None, hedge_ask=None, hedge_reason=step)
+    own, hedge = min(9800, max(100, bid + step[0])), min(9900, max(200, ask + step[1]))
+    return dict(bid=own, ask=own + 100, reason="ok", hedge_bid=hedge - 100, hedge_ask=None if step[2] else hedge,
+                hedge_reason="ok")
+
+
+def aftermath(rng, against):
+    """Both prices 1, 5 and 30 s after a fill, drifting against us; now and then nobody can tell."""
+    own = hedge = 0
+    steps = []
+    for pull in (.5, 1, 1.4):
+        own -= rng.randrange(-100, 101 + int(against * pull), 50)
+        hedge += rng.randrange(-100, 101 + int(against * pull), 50)
+        steps.append(rng.choice(("stale", "book")) if rng.random() < .05 else (own, hedge, rng.random() < .03))
+    return steps
 
 
 def opportunities(rng, story, active):
@@ -227,8 +271,8 @@ def opportunities(rng, story, active):
                  flagged=rng.random() < .05, stale=rng.random() < .04) for slot in slots]
 
 
-def play(actor, offers, rng):
-    """Turn offers into orders, fills and hedges for one path."""
+def play(actor, offers, rng, extra):
+    """Turn offers into orders, fills and hedges for one path. ``extra`` draws only observations."""
     pairs = {}
     for leg in actor.legs:
         if leg.venue == actor.maker:
@@ -246,22 +290,25 @@ def play(actor, offers, rng):
         # Orders nobody took, posted and pulled between the ones that filled.
         step = (t - 8 * SECOND - clock) // (fillers + 1)
         for n in range(fillers if step > 4 * SECOND else 0):
-            order = actor.place(clock + step * n, own, price, 10**4 - price)
+            order = actor.place(clock + step * n, own, price, 10**4 - price, 10**4 - price - offer["edge"])
             if order:
-                actor.cancel(clock + step * n + 3 * SECOND, order)
+                actor.cancel(clock + step * n + step * 3 // 4, order, extra.choices(*ENDS)[0])
         clock = max(clock, t + 15 * SECOND)
         if offer["luck"] > reach or actor.risk.stopped:
-            continue
-        order = actor.place(t - 2 * SECOND, own, price, 10**4 - price)
-        if order is None:
             continue
         ask = (10**4 - price - offer["edge"]) // 100 * 100 + (50 if actor.hedge == "polymarket" else 0)
         drift = (offer["drift"] + actor.slow) // 50 * 50
         ask, bid = max(200, ask), max(100, price - 100)
+        order = actor.place(t - 2 * SECOND, own, price, 10**4 - price, max(100, ask - offer["waited"]))
+        if order is None:
+            continue
+        for reason, top in (("depth", 9), ("margin", 5)):  # A hedge can be checked many times before one goes.
+            for _ in range(extra.randrange(top)):
+                actor.risk.block(own.family, reason, hedge=True)
         flags = ["depth_limit"] if offer["flagged"] else ["grid_assumed"]
         parts = [4 * QTY, 6 * QTY] if actor.maker == "kalshi" and offer["split"] else [ORDER_QTY]
         for qty in parts:
-            actor.fill(t, order, own, price, qty, ask, bid, offer["imputed"], flags)
+            actor.fill(t, order, own, price, qty, ask, bid, offer["later"], offer["imputed"], flags)
             t += 300 * MS if qty != parts[-1] else 0
         best = min(9700, max(200, ask + drift))
         hedge(actor, t, own, other, price, best, bid, offer)
@@ -313,10 +360,10 @@ def breach(actor):
     for family in FAMILIES[:3]:
         own = next(x for x in actor.legs if x.venue == actor.maker and x.family == family)
         other = next(x for x in actor.legs if x.venue == actor.hedge and actor.outcomes.complement(x, own))
-        order = actor.place(t, own, 9800, 400)
+        order = actor.place(t - 2 * SECOND, own, 9800, 400, 100)
         chosen.append((order, own, other))
     for n, (order, own, _) in enumerate(chosen):
-        actor.fill(t + (n + 1) * MS, order, own, 9800, ORDER_QTY, 100, 9700, fee=35 * CENT)
+        actor.fill(t + (n + 1) * MS, order, own, 9800, ORDER_QTY, 100, 9700, [(0, 0, False)] * 3, fee=35 * CENT)
     for n, (_, own, other) in enumerate(chosen):
         actor.ioc(t + (n + 4) * MS, "primary", own, other, 400, 150, [(150, 1)])
 
@@ -324,11 +371,14 @@ def breach(actor):
 def ordered(rows):
     """§7 order, then lot numbers replaced by the row numbers of their fills."""
     order = {p: n for n, p in enumerate(PATHS)}
-    rows = sorted(rows, key=lambda r: (r[0], order[r[1]], r[2] == "unhedged", r[3] == "summary"))
+    rows = sorted(rows, key=lambda r: (r[0], order[r[1]], r[2] == "unhedged", LAST.get(r[3], 0),
+                                       (r[4]["fill"], r[4]["horizon_ns"]) if r[3] == "mark" else (0, 0)))
     number = {(r[1], r[5]): n for n, r in enumerate(rows) if r[5] is not None}
     for r in rows:
         if r[3] == "attempt":
             r[4]["lots"] = [number[r[1], lot] for lot in r[4]["lots"]]
+        elif r[3] == "mark":
+            r[4]["fill"] = number[r[1], r[4]["fill"]]
         elif r[3] in ("stop", "breach") and r[4]["lot"] is not None:
             r[4]["lot"] = number[r[1], r[4]["lot"]]
     return rows
@@ -363,11 +413,15 @@ def write_game(root, game, number, protocol):
         story = STORIES[game.block, direction]
         quiet = number % 9 == 4 or (game.block, direction) == ("held_out", "make_pm") and number % 3 == 0
         offers = opportunities(Random(f"offers:{game.event_id}:{direction}"), story, eligible and not quiet)
+        extra = Random(f"observed:{game.event_id}:{direction}")
         special = {("development", "make_k", 7): "held", ("held_out", "make_pm", 10): "unknown",
                    ("held_out", "make_k", 13): "held"}.get((game.block, direction, number))
         if special:  # The awkward game must fill at least once, on every path.
             offers = offers or opportunities(Random(f"special:{game.event_id}"), dict(story, orders=(2, 2)), True)
             offers[0].update(kind=special, luck=0, stale=False)
+        against = story["drift"][1]
+        for offer in offers:
+            offer.update(waited=extra.randrange(-100, against + 1, 50), later=aftermath(extra, against // 2))
         for scenario, cell in product(SCENARIOS, CELLS):
             log = []
             for path in PATHS:
@@ -376,7 +430,7 @@ def write_game(root, game, number, protocol):
                 if (game.block, direction, number) == ("held_out", "make_k", 17):
                     breach(actor)
                 elif eligible:
-                    play(actor, offers, rng)
+                    play(actor, offers, rng, Random(f"observed:{game.event_id}:{direction}:{path}"))
                 actor.close(end, eligible)
                 log += actor.log
             target = root / f"{number:03}" / direction / scenario / f"{cell[0] // MS}-{cell[1] // MS}"

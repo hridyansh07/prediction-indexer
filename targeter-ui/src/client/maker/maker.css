@@ -807,6 +807,14 @@ button.mk-track-row:hover {
 .mk-bars .mk-track {
   align-self: stretch;
 }
+.mk-bars-head {
+  grid-column: 1 / -1;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+.mk .mk-after {
+  margin-top: 10px;
+}
 .mk-bars-name {
   line-height: 1.25;
 }
