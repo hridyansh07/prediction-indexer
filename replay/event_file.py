@@ -78,6 +78,14 @@ def entries(directory, receipt):
             yield fields
 
 
+def cuts(directory, receipt, limit, sections):
+    """Yield every decoded cut. Provisional until exhausted."""
+    decoder = Decoder(NEUTRAL_ID, NEUTRAL_ID, receipt["initial"], limit, sections=sections)
+    for fields in entries(directory, receipt):
+        yield decoder.apply(fields)
+    decoder.finish()
+
+
 def run_config(receipt, group, factory, revision, config):
     """The version 2 run document: machine-independent, so its identity is too."""
     initial = receipt["initial"]
@@ -138,16 +146,14 @@ def run(directory, run_root, *, group, factory, revision, config):
     strategy = load_entrypoint(factory)(freeze({
         "run_id": NEUTRAL_ID, "attempt_id": attempt, "group": group, "identity": supervisor.identity(document),
         "config": config, "output_directory": str(participant / "output")}))
-    decoder = Decoder(NEUTRAL_ID, NEUTRAL_ID, receipt["initial"], document["transport"]["max_entry_bytes"],
-                      sections=stream_sections(document["strategies"][group]))
+    from replay import cut_file   # it reads this module
     terminal = None
-    for fields in entries(directory, receipt):
-        cut = decoder.apply(fields)
+    for cut in cut_file.cuts(directory, receipt, document["transport"]["max_entry_bytes"],
+                             stream_sections(document["strategies"][group])):
         strategy(cut)
         if cut.kind == "terminal":
             strategy.finish()
             terminal = cut.sequence + 1
-    decoder.finish()
     require(terminal == receipt["entries"], "event file terminal")
     supervisor.write_json_durable(participant / "complete.json", evidence["complete"])
     supervisor.write_json_durable(run_root / "SUCCESS.json", evidence["success"])

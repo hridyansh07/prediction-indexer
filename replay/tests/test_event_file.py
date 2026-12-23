@@ -22,7 +22,11 @@ from replay.tests.test_strategy_packages import CASES
 NEUTRAL = event_file.NEUTRAL_ID
 
 
-def write_event_file(directory, captured, initial):
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def write_event_file(directory, captured, initial, *, line=lambda text: compact(json.loads(text))):
     """What replay-event-file writes, from fields a harness delivered."""
     lines = []
     for number, fields in enumerate(captured):
@@ -30,7 +34,7 @@ def write_event_file(directory, captured, initial):
         record.update(run_id=NEUTRAL, attempt_id=NEUTRAL)
         if number == 0:
             record["body"]["groups"] = [NEUTRAL]
-        lines += [json.dumps(record).encode(), fields.get(b"events", b"null"), fields.get(b"deps", b"null")]
+        lines += [line(compact(record)), *(line(fields.get(name, b"null")) for name in (b"events", b"deps"))]
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / event_file.STREAM_NAME).open("wb") as sink:
         result = encode_stream(io.BytesIO(b"".join(line + b"\n" for line in lines)), sink)
