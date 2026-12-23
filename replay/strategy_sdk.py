@@ -28,8 +28,19 @@ def stream_sections(spec):
     return declared_sections(declaration(spec["config"]) if declaration else SECTIONS)
 
 
+_SCALARS = frozenset((str, int, bool, float, type(None)))
+
+
 def plain(value):
     """Copy immutable SDK metadata into JSON containers, without copying books."""
+    # Exact built-in types first: the ABC check costs more than the copy.
+    kind = type(value)
+    if kind in _SCALARS:
+        return value
+    if kind is dict:
+        return {k: v if type(v) in _SCALARS else plain(v) for k, v in value.items()}
+    if kind is list or kind is tuple:
+        return [v if type(v) in _SCALARS else plain(v) for v in value]
     if isinstance(value, Mapping):
         return {k: plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
