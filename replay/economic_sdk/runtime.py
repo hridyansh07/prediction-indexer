@@ -439,11 +439,13 @@ class Runtime:
 
     def _track(self, entity_id, observation):
         """Keep ``live`` membership in step with an entity's latest observation."""
+        entity = self.entities[entity_id]
+        if entity.admission is not None:
+            return  # never reads a book
         needed = (not observation.context_free or bool(observation.predicates)
                   or entity_id in self.fill_state or entity_id not in self.plans_of)
         if needed != (entity_id in self.tracked):
             (self.tracked.add if needed else self.tracked.discard)(entity_id)
-            entity = self.entities[entity_id]
             for position, key in enumerate(entity.legs):
                 if entity.shift is None or entity.shift[0] != position:
                     group = self.live.setdefault(key, set())
@@ -847,7 +849,7 @@ class Runtime:
         time = self.staged_time
         entities = self.entities
         for entity in sorted(self.staged, key=lambda e: entities[e].order):
-            self._commit(entities[entity], time, self.staged[entity][0])
+            self._commit(entities[entity], time, *self.staged[entity])
         self.budget.release(sum(cost for _, cost in self.staged.values()))
         self.staged.clear()
         for key in sorted(self.staged_books):
@@ -863,7 +865,7 @@ class Runtime:
             self.probes.committed(time)
 
     # -- intervals, episodes and slices ---------------------------------------
-    def _commit(self, entity, time, value):
+    def _commit(self, entity, time, value, observation_cost):
         observation, skew = value
         self.current[entity.id] = value
         if self.legacy:
@@ -876,7 +878,7 @@ class Runtime:
         if prior is None or prior[1] != fields:
             if prior is not None:
                 self._emit_measurements([(entity.id, prior, time)])
-            cost = bounds.MEASUREMENT + self._observation_cost(observation) - bounds.OBSERVATION
+            cost = bounds.MEASUREMENT + observation_cost - bounds.OBSERVATION
             self.budget.replace(prior[2] if prior is not None else 0, cost)
             self.open_measurements[entity.id] = (time, fields, cost)
         if not self.legacy and entity.cls == CONTROL and not self.experiment.controls_episodes:
