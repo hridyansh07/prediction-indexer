@@ -12,7 +12,7 @@
     "version": 1
   },
   "replay.strategies.hedged_maker": {
-    "digest": "b0d8227f9f729c36e1b1f95a3866ec5ac9e99375b7e92850500a400290b76d45",
+    "digest": "993d331e6585e7b61228d67f06c400ee103b7145ef8e831e1b90e230416f1169",
     "version": 1
   },
   "replay.strategies.market_profile": {
@@ -32,7 +32,7 @@
     "version": 1
   },
   "replay_semantics": {
-    "digest": "eba2e84ec97e3c389b91bef887e0d677352cd5c3f17bcae34afd3d6befec637a",
+    "digest": "c4b7a91cf2a7491de1c4c6001fef6f8b7733da1c63b77400c01ca2f729ce56f0",
     "version": 2
   }
 }

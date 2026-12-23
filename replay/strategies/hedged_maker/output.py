@@ -25,7 +25,7 @@ from replay.strategy_sdk import LineWriter
 from replay.streams.protocol import array, choice, decode, obj, require, text, uint
 from replay.supervisor import write_bytes_durable
 
-from .accounting import reconcile as reconcile_money
+from .accounting import MAX_LOTS, reconcile as reconcile_money
 
 ROWS, MANIFEST = "maker.ndjson", "maker.json"
 MANIFEST_FIELDS = "version protocol_sha256 event_id shape_id direction scenario maker_ns hedge_ns stream"
@@ -42,6 +42,11 @@ VOID_STATES = ("normal", "refund", "half")
 STAGES = "primary retry final flatten"
 REASONS = ("route grid minimum book stale delay fee depth margin occupied quantity capital loss "
            "deadline partial miss unknown stop end ok")
+ENDINGS = ("cancelled", "rejected", "censored")  # besides filled
+HORIZONS = (SECOND, 5 * SECOND, 30 * SECOND)
+MARK_REASONS = "ok route book stale end"
+ORDER = 10 * 10**18  # every maker order is ten contracts
+HURDLE = 100         # the .01 per contract every quote had to clear
 PRICE = 10**4
 UNIT18 = 10**18
 QUANTITY = {"kalshi": 10**16, "polymarket": 10**12}  # native quantity atom at scale 18
@@ -54,16 +59,21 @@ GROSS = "spread adverse slippage unattributed residual_floor".split()
 FEES = "maker_fees hedge_fees exit_fees".split()
 EVENT_ONLY = "peak_loss peak_stress peak_capital voids eligible".split()
 BODIES = {
-    "fill": "id market book claim price qty mode trade drop fee flags",
+    "fill": "id market book claim price qty mode trade drop fee flags rested_ns hedge_best hedge_last h0 bid0",
     "attempt": "id lots stage book qty limit delay_ns due_ns reason",
     "result": "id filled remaining h0 h1 taken reason",
     "stop": "market lot reason observed limit",
     "breach": "market lot reason observed limit",
     "capital": "venue high end",
+    "mark": "fill horizon_ns bid ask reason hedge_bid hedge_ask hedge_reason",
+    "quoting": "family rested rested_ns filled cancelled rejected censored quote_blocks hedge_blocks",
     "coverage": "market family prints linked reason",
     "summary": " ".join(["family", *COUNTS, *TAILS, *OTHER, "blocks", *GROSS, *FEES,
                          "net without_imputed conditional", *EVENT_ONLY, "incomplete"]),
 }
+
+
+LAST = {"mark": 1, "quoting": 2, "summary": 3}  # after every other row of a path and time
 
 
 def wire(value):
@@ -79,6 +89,16 @@ def wire(value):
 
 
 SIZES = frozenset(COUNTS + TAILS) - {"orders", "filled_orders"}
+
+
+def quoting_bodies(quoting, risk):
+    """One path's ``quoting`` rows. ``Risk.blocks`` counts every refusal; the hedges' share is apart."""
+    def shown(counter):
+        return dict(sorted((k, v) for k, v in counter.items() if v))
+    for family in FAMILIES[:3]:
+        row, hedges = quoting.rows[family], risk.hedge_blocks[family]
+        yield {"family": family, **{k: shown(v) if k in ENDINGS else v for k, v in row.items()},
+               "quote_blocks": shown(risk.blocks[family] - hedges), "hedge_blocks": shown(hedges)}
 
 
 def summary_body(row, eligible):
@@ -138,6 +158,7 @@ class Result:
     coverage: dict = field(default_factory=dict)  # market -> (family, prints, linked, reason)
     capital: Callable = tuple  # iterates (t_ns, path, venue, high, end), never retained
     reconciled: bool = False
+    quoting: dict = field(default_factory=dict)  # (path, family) -> body of integers
 
     @property
     def cell(self):
@@ -207,7 +228,14 @@ class _Path:
 
     def __init__(self):
         self.orders = {}
-        self.lots = {}       # fill row -> [time, book, open, reserved]
+        self.lots = {}       # fill row -> [time, book, open, reserved, hedge mark, local mark]
+        self.terms = {}      # fill row -> terms of its order
+        self.rested = {}     # order -> how long it had rested at its last fill
+        self.unmarked = {}   # fill row -> horizons still to come
+        self.last_mark = -1, -1, -1
+        self.last_known, self.after_end = -1, None  # latest mark read, time of the unreadable ones
+        self.quoting = {}
+        self.refused = Counter()  # (maker market, reason) of attempts never sent
         self.attempts = {}   # open attempts
         self.last_attempt = 0
         self.markets = Counter()
@@ -239,6 +267,7 @@ class _Reader:
         self.order = self.end = None
         self.scope = 0
         self.coverage = {}
+        self.tape = -1, {}   # one time: (market, book, claim) -> displayed prices, equal for every path
         self.reserved = {}   # (path, attempt) -> [[lot, size]]
         self.expected = [(p, m, f) for p in PATHS
                          for m in (MODES if self.base else MODES[:1]) for f in FAMILIES]
@@ -258,7 +287,7 @@ class _Reader:
         mode = choice(value["mode"], " ".join(MODES))
         kind = choice(value["kind"], " ".join(BODIES))
         summary = kind == "summary"
-        order = now, PATHS.index(path), MODES.index(mode), summary
+        order = now, PATHS.index(path), MODES.index(mode), LAST.get(kind, 0)
         require(self.order is None or order >= self.order, "row order")
         require(scope >= self.scope, "scope order")
         self.order, self.scope = order, scope
@@ -277,11 +306,16 @@ class _Reader:
         book, venue = _book(body["book"])
         require(venue == self.maker, "maker venue")
         market = text(body["market"])
-        terms = market, book, text(body["claim"]), _price(body["price"])
+        rested, price = _nullable(uint, body["rested_ns"]), _price(body["price"])
+        best, last = _price(body["hedge_best"]), _price(body["hedge_last"])
+        require(best <= last and price + best <= PRICE - HURDLE, "quoted hedge")
+        require(rested is None or rested <= now, "rest time")
+        terms = market, book, text(body["claim"]), price, best, last, None if rested is None else now - rested
         require(path.orders.setdefault(order, terms) == terms, "order terms changed")
         qty = uint(body["qty"]) * QUANTITY[venue]
         require(qty > 0, "positive fill")
         imputed = choice(body["mode"], "at through imputed") == "imputed"
+        require(imputed or rested is not None, "fill before the order rested")
         for name in ("trade", "drop"):
             require((body[name] is None) == imputed, "fill evidence")
             if not imputed:
@@ -292,7 +326,10 @@ class _Reader:
         if STRESS_FLAGS.intersection(flags):
             path.stress_orders.add(order)
         path.order_filled[order] += qty
-        path.lots[n] = [now, book, qty, 0]
+        require(path.order_filled[order] <= ORDER, "order size")
+        require(len(path.lots) < MAX_LOTS, "lot limit")
+        path.lots[n] = [now, book, qty, 0, _nullable(_mark, body["h0"]), _nullable(_mark, body["bid0"])]
+        path.terms[n], path.unmarked[n], path.rested[order] = terms, set(HORIZONS), rested
         path.markets[market] += qty
         path.sums.update(filled=qty, imputed=qty if imputed else 0, maker_fees=fee)
 
@@ -305,7 +342,8 @@ class _Reader:
         source = path.lots[lots[0]][1]
         require(all(path.lots[lot][1] == source for lot in lots), "lots share one maker book")
         stage = choice(body["stage"], STAGES)
-        choice(body["reason"], REASONS)
+        if choice(body["reason"], REASONS) != "ok":
+            path.refused[path.terms[lots[0]][0], body["reason"]] += 1
         book, venue = (None, self.hedge) if body["book"] is None else _book(body["book"])
         sale = book == source
         require(sale or venue == self.hedge, "attempt route")
@@ -337,6 +375,7 @@ class _Reader:
         marks = array(body["h0"])
         require(len(marks) == len(reserved), "one origin mark per lot")
         marks = [_nullable(_mark, mark) for mark in marks] + [_nullable(_mark, body["h1"])]
+        require(marks[:-1] == [path.lots[lot][5 if sale else 4] for lot, _ in reserved], "origin mark changed")
         filled, remaining = _nullable(uint, body["filled"]), _nullable(uint, body["remaining"])
         taken = array(body["taken"])
         require(len(taken) <= MAX_LEVELS, "walk levels")
@@ -396,6 +435,73 @@ class _Reader:
         require(end <= high, "capital high")
         path.capital[venue] = now, max(peak, high)
 
+    def mark(self, n, now, path, body, _):
+        """Displayed prices one horizon after a fill, or at the end when the event ended first."""
+        lot, horizon = uint(body["fill"]), uint(body["horizon_ns"])
+        require(horizon in path.unmarked.get(lot, ()), "mark reference")
+        path.unmarked[lot].remove(horizon)
+        if not path.unmarked[lot]:
+            del path.unmarked[lot]
+        require((now, lot, horizon) > path.last_mark, "mark order")
+        path.last_mark = now, lot, horizon
+        due, sides = path.lots[lot][0] + horizon, []
+        for prefix in ("", "hedge_"):
+            reason = choice(body[prefix + "reason"], MARK_REASONS)
+            bid, ask = (_nullable(_mark, body[prefix + name]) for name in ("bid", "ask"))
+            require(reason == "ok" or bid is ask is None, "unreadable mark")
+            require(bid is None or ask is None or bid < ask, "crossed mark")
+            sides.append((bid, ask, reason))
+        require((sides[0][2] == "end") == (sides[1][2] == "end"), "mark after the end")
+        if sides[0][2] == "end":
+            require(due >= now and path.after_end in (None, now), "mark time")
+            path.after_end = now
+        else:
+            require(due == now, "mark time")
+            path.last_known = now
+            if self.tape[0] != now:
+                self.tape = now, {}
+            require(self.tape[1].setdefault(path.terms[lot][:3], sides[0]) == sides[0], "marks differ between paths")
+
+    def quoting(self, n, now, path, body, _):
+        family = choice(body["family"], " ".join(FAMILIES[:3]))
+        require(len(path.quoting) < 3 and family == FAMILIES[len(path.quoting)], "quoting order")
+        require(self.end in (None, now), "quoting time")
+        self.end = now
+        row = {"family": family, **{k: uint(body[k]) for k in ("rested", "rested_ns", "filled")}}
+        for key in (*ENDINGS, "quote_blocks", "hedge_blocks"):
+            counts = body[key]
+            known = {*REASONS.split(), *(("recovery",) if key in ENDINGS else ())}
+            require(type(counts) is dict and counts.keys() <= known, "quoting reasons")
+            row[key] = {reason: uint(counts[reason]) for reason in counts}
+            require(all(row[key].values()), "quoting counters omit zeroes")
+        path.quoting[family] = row
+
+    def quoted(self, name, path):
+        """Order endings, resting time and refusals against the fills, attempts and summaries."""
+        full, floor, resting, refused, total = (Counter() for _ in range(5))
+        for order, terms in path.orders.items():
+            family, rested = self.coverage[terms[0]][0], path.rested[order]
+            full[family] += path.order_filled[order] == ORDER
+            floor[family] += rested or 0
+            resting[family] += rested is not None
+        for (market, reason), count in path.refused.items():
+            refused[self.coverage[market][0], reason] += count
+        for family in FAMILIES[:3]:
+            row, summary = path.quoting[family], self.summaries[name, "policy", family]
+            ended = row["filled"] + sum(sum(row[key].values()) for key in ENDINGS)
+            require(ended == summary["orders"], "every order ends once")
+            require(row["filled"] == full[family], "completely filled orders")
+            require(resting[family] <= row["rested"] <= summary["orders"] - sum(row["rejected"].values()),
+                    "rested orders")
+            require(row["rested_ns"] >= floor[family] and (row["rested"] or not row["rested_ns"]), "resting time")
+            blocks = Counter(row["quote_blocks"])
+            blocks.update(row["hedge_blocks"])
+            require(blocks == summary["blocks"], "refusals by side")
+            require(all(count <= row["hedge_blocks"].get(reason, 0)
+                        for (f, reason), count in refused.items() if f == family), "refused attempts")
+            total.update(blocks)
+        require(total == self.summaries[name, "policy", "event"]["blocks"], "refusals by side")
+
     def cover(self, body):
         market = text(body["market"])
         require(not self.coverage or market > next(reversed(self.coverage)), "coverage order")
@@ -415,6 +521,8 @@ class _Reader:
         for path in self.paths.values():
             require(all(m in admitted and m.split(":")[0] == self.maker for m in path.markets),
                     "filled market is not covered")
+        for name, path in self.paths.items():
+            self.quoted(name, path)
         events = [s for key, s in self.summaries.items() if key[2] == "event"]
         require(len({s["eligible"] for s in events}) == 1, "one eligibility per event")
         if events[0]["eligible"]:
@@ -501,6 +609,9 @@ class _Reader:
                 event[k] for k in ("on_time", "hedge_fees", "exit_fees")), "unhedged control")
             return
         require(not state.attempts, "one result per attempt")
+        require(not state.unmarked, "marks for every fill and horizon")
+        require(state.after_end in (None, now) and state.last_known < now, "mark time")
+        require(len(state.quoting) == 3, "missing quoting row")
         for name in ("filled", "imputed", "paired", "exited", "pending", *FEES):
             require(event[name] == state.sums[name], "row total: " + name)
         require(event["filled_orders"] == len(state.orders), "row total: filled_orders")
@@ -537,7 +648,8 @@ def read_result(directory, *, expected_protocol=None, reconcile=None):
                   {p: s.breaches for p, s in reader.paths.items()},
                   {p: s.unattributed for p, s in reader.paths.items()},
                   {p: dict(s.markets) for p, s in reader.paths.items()}, reader.coverage,
-                  partial(capital_rows, directory, manifest), reconcile is not None)
+                  partial(capital_rows, directory, manifest), reconcile is not None,
+                  {(p, f): row for p, s in reader.paths.items() for f, row in s.quoting.items()})
 
 
 def _capital(body):
@@ -627,7 +739,9 @@ def _money_rows(keys, legs, rows, reserved, path):
             leg = body["market"], book, body["claim"]
             require(leg in known, "fill claim is not in the snapshot")
             fills[int(row["n"])] = dict(
-                id=int(row["n"]), leg=leg, price=int(body["price"]), fee=int(body["fee"]), h0=None, bid0=None,
+                id=int(row["n"]), leg=leg, price=int(body["price"]), fee=int(body["fee"]),
+                h0=None if body["h0"] is None else int(body["h0"]),
+                bid0=None if body["bid0"] is None else int(body["bid0"]),
                 qty=_units(int(body["qty"]) * QUANTITY[known[leg][0]]), imputed=body["mode"] == "imputed")
         elif row["kind"] == "attempt":
             sent[body["id"]] = body
@@ -647,13 +761,6 @@ def _money_rows(keys, legs, rows, reserved, path):
                 taken.append((int(price), _units(int(qty) * QUANTITY[known[leg][0]]), int(fee)))
             if taken is not None and not taken:
                 continue  # a miss moves no money
-            for (lot, _), mark in zip(lots, body["h0"]):
-                name = "bid0" if sale else "h0"
-                mark = None if mark is None else int(mark)
-                if taken:
-                    seen = fills[lot].setdefault("marks", {})
-                    require(seen.setdefault(name, mark) == mark, "origin mark changed")
-                    fills[lot][name] = mark
             attempts.append(dict(leg=leg, side="SELL" if sale else "BUY", taken=taken,
                                  lots=[(lot, _units(size)) for lot, size in lots],
                                  h1=None if body["h1"] is None else int(body["h1"])))

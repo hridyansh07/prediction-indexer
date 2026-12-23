@@ -245,14 +245,17 @@ Per event/direction/scenario/cell `maker.json` manifest last and
 Manifest `{version,protocol_sha256,event_id,shape_id,direction,scenario,
 maker_ns,hedge_ns,stream}` binds frozen protocol and inputs; version integer
 1, scenario `on|off`. Rows `{n,t_ns,scope,path,mode,kind,body}` contiguous
-from zero, time then P/N/O then `policy|unhedged`, then §2 order. Exact bodies:
+from zero, time then P/N/O then `policy|unhedged`, then §2 order, capital, marks,
+quoting and summaries. Exact bodies:
 
 | Kind | Fields |
 |---|---|
-| fill | `{id,market,book,claim,price,qty,mode,trade,drop,fee,flags}` native maker fill, passive references nullable on imputation |
+| fill | `{id,market,book,claim,price,qty,mode,trade,drop,fee,flags,rested_ns,hedge_best,hedge_last,h0,bid0}` native maker fill, passive references nullable on imputation, then its context |
 | attempt | `{id,lots,stage,book,qty,limit,delay_ns,due_ns,reason}` FIFO fill row IDs, primary/retry/final/flatten, null unavailable terms |
 | result | `{id,filled,remaining,h0,h1,taken,reason}` one per attempt, nullable unknown fill, per-lot origin marks, ordered `[price,qty,fee]` levels |
 | stop or breach | `{market,lot,reason,observed,limit}` once per transition, IDs null if event-wide |
+| mark | `{fill,horizon_ns,bid,ask,reason,hedge_bid,hedge_ask,hedge_reason}` displayed prices after a fill row, by fill then horizon |
+| quoting | `{family,rested,rested_ns,filled,cancelled,rejected,censored,quote_blocks,hedge_blocks}` once per path and family at the end, before its summaries |
 | summary | `{family,orders,filled_orders,filled,imputed,missed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,eligible,incomplete}` |
 | capital | `{venue,high,end}` capital in use, once per venue and changed timestamp, high within it |
 | coverage | `{market,family,prints,linked,reason}` last, once per file in market order, null path and mode; native volumes and null reason if admitted, null volumes if excluded |
@@ -272,6 +275,41 @@ policy engine. Compute concurrency by merging capital rows
 in timestamp order. Share passive state bounds across paths, plus 10,000 lots,
 10,000 flights, 100,000 debit keys and 20 levels per walk. Fail before excess, except that a
 walk past 20 levels blocks admission and fills an IOC only partly.
+
+**Observations.** Fill context, marks and quoting rows are diagnostics for the reader.
+No decision, fill, amount, block, gate or verdict reads them, and recording them wakes no
+path. The evaluator ignores them.
+
+* *Fill context.* `rested_ns` runs from rest to fill, capture breaks included, null if
+  the order had not arrived (possible only on imputation). `hedge_best` and `hedge_last`
+  are the quote's frozen best and last walk price (§2), `h0` and `bid0` the §3 origin
+  marks, null when that book was unusable. Per unit the edge splits exactly:
+  `(1 − p − hedge_best) + (hedge_best − h0) = 1 − p − h0`, quoted plus change while
+  waiting equals edge at the fill. §5 terms keep their definitions. Results repeat the
+  origin mark of their side.
+* *Marks.* For every policy fill at t read both native books bought from, maker then
+  hedge, at t + 1, 5 and 30 s, **after every cut at or before that time** and never
+  later. Prices are the public displayed best bid and ask. Own taking is not removed.
+  A Kalshi ask is one minus the best bid of the other side. Reason `ok` can still leave
+  an empty side null. Otherwise both prices are null: `route` when the book left the
+  scope or changed claim, `book` when unusable, `stale` when its venue has no accepted
+  update within 5 s (§4), `end` when the horizon is not before the exclusive end; such
+  rows carry the end time. A break between fill and horizon that has recovered does not
+  null the mark. Paths share readings, and fills waiting for one are charged to the
+  shared state budget.
+* *Quoting.* Every order ends once: completely `filled`, `cancelled`, `rejected` or
+  `censored`, the last three `{reason: count}` without zeroes, summing to `orders`.
+  Cancel reasons are the latched §2 reason: `ok` means outbid, `partial` a fill
+  elsewhere in the market or of part of the order, `end` the wind-down, `stop`,
+  `loss`, `quantity`, `capital` a limit. `recovery`, only here, is an order a capture
+  break ended. `rested` orders reached the book and `rested_ns` sums their time from
+  rest to end, pending cancels and capture breaks included. `quote_blocks` and
+  `hedge_blocks` split the summary's `blocks` by whether a maker order (refused, or
+  rejected on arrival) or a hedge or exit was refused, and add up to it by reason.
+
+The reader requires three marks per fill at exact times, equal displayed prices for
+paths reading one book at one time, constant quote terms per order, order endings and
+complete fills matching `orders` and the fills, and the split matching `blocks`.
 
 ## 8. Hand checks and build order
 

@@ -15,11 +15,12 @@ from unittest.mock import patch
 from replay.economic_sdk.execution_terms import execution_delays
 from replay.economic_sdk.passive.flow import MS, SECOND
 from replay.economic_sdk.retention import required
+from replay.economic_sdk.storage import stored_lines
 from replay.preparation import digest
 from replay.strategies import load_entrypoint
 from replay.strategies.hedged_maker.contract import RUNS, Inputs, run_name
-from replay.strategies.hedged_maker.output import MakerWriter, read_result, reconciler
-from replay.strategies.hedged_maker.strategy import Board, HedgedMaker, Outputs
+from replay.strategies.hedged_maker.output import ROWS, MakerWriter, read_manifest, read_result, reconciler
+from replay.strategies.hedged_maker.strategy import Board, HedgedMaker, Marks, Outputs
 from replay.streams.protocol import Decoder, ProtocolError, books_sha256, freeze
 from replay.tests import test_bundle_coverage as coverage
 from replay.tests.test_passive import END, Tape, native
@@ -586,6 +587,129 @@ class GatherCases(Case):
             self.assertEqual(s["blocks"].get("minimum", 0) > 0, exited == 2)
 
 
+class ObservationCases(Case):
+    """§7 fill context, marks, order endings and refusals by side, on HandCases' books."""
+
+    game = HandCases.game
+
+    def rows(self, game, kind, path="N"):
+        """[(ns, body)] of one path, read back from the published file."""
+        root, rows = game.root / "out", []
+        for payload in stored_lines(root, ROWS, read_manifest(root)["stream"], 64 * 1024):
+            row = json.loads(payload)
+            if (row["kind"], row["path"]) == (kind, path):
+                rows.append((int(row["t_ns"]), row["body"]))
+        return rows
+
+    def quoting(self, game):
+        return next(body for _, body in self.rows(game, "quoting") if body["family"] == "moneyline")
+
+    def test_a_fill_keeps_its_quote_its_wait_and_displayed_prices_later(self):
+        g = self.game()
+        g.k[0].book(500 * MS, {4400: 10, 100: 50}, {6500: 100})  # The hedge moves a cent while we wait.
+        g.p[0].sell(SECOND, 10, 3900, 90)
+        g.p[0].set(2 * SECOND, 4100, 30)  # Exactly one second later counts,
+        policy = g.look(2 * SECOND + 1)
+        g.p[0].set(2 * SECOND + 1, 4100, 0)  # one nanosecond more does not.
+        self.assertEqual(policy.view(g.board.engine.markets["kalshi:K0"])[1][1][0][0][0], 9900)  # We took all at .56.
+        g.p[0].set(5500 * MS, 100, 49)  # Kalshi has been silent since .5 s.
+        g.quiet(30 * SECOND)
+        g.p[0].gap(30500 * MS)
+        g.k[0].set(30900 * MS, 100, 40)
+        g.k[0].set(32 * SECOND, 100, 41)
+        self.check(g.finish(), filled=10, paired=10, spread=40)
+        (t, fill), = self.rows(g, "fill")
+        self.assertEqual((t, fill["rested_ns"]), (SECOND, str(899 * MS)))
+        self.assertEqual([fill[k] for k in ("price", "hedge_best", "hedge_last", "h0", "bid0")],
+                         ["4000", "5500", "5500", "5600", "4000"])
+        self.assertEqual([(t, *(b[k] for k in "horizon_ns bid ask reason hedge_bid hedge_ask hedge_reason".split()))
+                          for t, b in self.rows(g, "mark")], [
+            (2 * SECOND, str(SECOND), "4100", "4200", "ok", "3500", "5600", "ok"),
+            (6 * SECOND, str(5 * SECOND), "4000", "4200", "ok", None, None, "stale"),
+            (31 * SECOND, str(30 * SECOND), None, None, "book", "3500", "5600", "ok")])
+
+    def test_marks_after_a_departure_and_after_the_end(self):
+        g = self.game(depart=(3 * SECOND, "kalshi"))
+        g.p[0].sell(SECOND, 10, 3900, 90)
+        g.p[0].set(5 * SECOND, 100, 49)
+        g.p[0].set(30 * SECOND, 100, 48)
+        g.finish()
+        self.assertEqual([(b["reason"], b["hedge_reason"], b["hedge_ask"]) for _, b in self.rows(g, "mark")],
+                         [("ok", "ok", "5500"), ("ok", "route", None), ("ok", "route", None)])
+        g = self.game()
+        g.quiet(*range(4 * SECOND, 16 * SECOND, 4 * SECOND))
+        g.p[0].sell(15 * SECOND, 10, 3900, 90)
+        g.quiet(16 * SECOND, 20 * SECOND)
+        g.finish()
+        self.assertEqual([(t, b["horizon_ns"], b["reason"], b["hedge_reason"]) for t, b in self.rows(g, "mark")][-1],
+                         (END, str(30 * SECOND), "end", "end"))
+
+    def test_every_order_says_how_it_ended(self):
+        def run(change, **options):
+            g = self.game(**options)
+            change(g)
+            g.finish()
+            row = self.quoting(g)
+            return {k: row[k] for k in ("cancelled", "rejected", "censored") if row[k]}, row
+
+        ends, row = run(lambda g: (g.k[0].set(SECOND, 4500, 1), g.k[0].set(2 * SECOND, 100, 49)))
+        self.assertEqual((ends, row["rested"], row["rested_ns"], row["filled"]),
+                         ({"cancelled": {"depth": "1"}}, "1", str(SECOND - MS), "0"))
+        ends, row = run(lambda g: (g.p[0].set(50 * MS, 4000, 0), g.p[0].set(51 * MS, 4000, 100, ask=True)))
+        self.assertEqual((ends["rejected"], row["quote_blocks"]["miss"], row["hedge_blocks"]), ({"miss": "1"}, "1", {}))
+        ends, _ = run(lambda g: g.p[0].set(3500 * MS, 100, 49), depart=(3 * SECOND, "polymarket"))
+        self.assertEqual(ends, {"censored": {"route": "1"}})
+
+        def broken(g):
+            g.p[0].gap(SECOND)
+            g.p[0].book(2 * SECOND, {4000: 100, 100: 50}, {4200: 100})
+        self.assertEqual(run(broken)[0]["cancelled"]["recovery"], "1")
+
+        def filled(g):
+            g.p[0].sell(SECOND, 10, 3900, 90)
+            g.quiet(3 * SECOND)
+        _, row = run(filled)
+        self.assertEqual(row["filled"], "1")
+
+    def test_refusals_are_told_apart_by_side(self):
+        g = self.game()
+        g.p[0].sell(SECOND, 10, 3900, 90)
+        g.k[0].set(SECOND + 50 * MS, 4500, 0)
+        g.k[0].gap(SECOND + 150 * MS)  # The retry finds no book and the exit goes home instead.
+        g.p[0].set(2 * SECOND, 100, 40)
+        s = g.finish()
+        row = self.quoting(g)
+        self.assertEqual(row["hedge_blocks"], {"book": "1"})
+        self.assertGreater(int(row["quote_blocks"]["book"]), 0)
+        self.assertEqual(s["blocks"]["book"], int(row["quote_blocks"]["book"]) + 1)
+
+    def test_recording_marks_changes_nothing_else(self):
+        everything = [f"{run_name(*r)}/{p}" for r in RUNS for p in "PNO"]
+
+        def run(seed):
+            g = Game(self, lines=("moneyline_2way", "total_points"), select=everything)
+            wander(g, seed)
+            g.terminal()
+            g.board.finish()
+            result, marks = {}, 0
+            for policy in g.board.policies:
+                policy.output.flush()
+                rows = [r for r in policy.output.writer.rows if r[2] == policy.name]
+                marks += sum(r[4] == "mark" for r in rows)
+                for row in rows:
+                    for name in ("lots", "lot"):  # Row numbers move with the marks; the lots keep their order.
+                        row[5].pop(name, None)
+                result[policy.label] = ([r for r in rows if r[4] != "mark"], policy.ledger.close(policy.risk),
+                                        policy.risk.blocks, policy.path.last_id)
+            return result, marks
+        for seed in range(3):
+            with_marks, count = run(seed)
+            with patch.object(Marks, "watch", lambda *_: None):
+                without, none = run(seed)
+            self.assertEqual(with_marks, without)
+            self.assertGreater(count, none)
+
+
 def wander(game, seed, steps=220):
     """Random quotes, prints and breaks on both venues of every line."""
     rng, books = Random(seed), {}
@@ -695,6 +819,8 @@ class SharedCases(Case):
                         row[5]["lots"] = [lots[n] for n in row[5]["lots"]]
                     elif row[4] in ("stop", "breach"):
                         row[5]["lot"] = lots.get(row[5]["lot"])
+                    elif row[4] == "mark":
+                        row[5]["fill"] = lots[row[5]["fill"]]
                 result[policy.label] = rows, policy.ledger.close(policy.risk)
             return result
         everything = [f"{run_name(*r)}/{p}" for r in RUNS for p in "PNO"]

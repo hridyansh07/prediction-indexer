@@ -57,6 +57,25 @@ def share(total, sizes):
     return parts
 
 
+class Quoting:
+    """How the maker orders of one path rested and ended. A record only: no decision reads it."""
+
+    def __init__(self):
+        self.rows = {f: dict(rested=0, rested_ns=0, filled=0, cancelled=Counter(), rejected=Counter(),
+                             censored=Counter()) for f in FAMILIES}
+
+    def end(self, family, how, reason=None, rested_ns=None):
+        """One order left: completely ``filled``, or ``how`` for ``reason``; null never reached the book."""
+        row = self.rows[family]
+        if how == "filled":
+            row["filled"] += 1
+        else:
+            row[how][reason] += 1
+        if rested_ns is not None:
+            row["rested"] += 1
+            row["rested_ns"] += rested_ns
+
+
 class Ledger:
     def __init__(self, outcomes):
         self.outcomes = outcomes

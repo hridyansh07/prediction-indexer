@@ -15,10 +15,10 @@ from unittest.mock import patch
 
 from replay.preparation import digest, encoded
 from replay.strategies.hedged_maker import evaluate as ev
-from replay.strategies.hedged_maker.accounting import Ledger
-from replay.strategies.hedged_maker.output import (BASE, CELLS, DIRECTIONS, FAMILIES, MS, PATHS, SCENARIOS, SECOND,
-                                                   UNIT18, MakerWriter, Result, outcome_legs, read_result, reconciler,
-                                                   summary_body, wire)
+from replay.strategies.hedged_maker.accounting import Ledger, Quoting
+from replay.strategies.hedged_maker.output import (BASE, CELLS, DIRECTIONS, FAMILIES, HORIZONS, LAST, MS, PATHS,
+                                                   SCENARIOS, SECOND, UNIT18, MakerWriter, Result, outcome_legs,
+                                                   quoting_bodies, read_result, reconciler, summary_body, wire)
 from replay.strategies.hedged_maker.risk import KALSHI_TAKER, PM_MAKER, Outcomes, Risk, concurrent_peak
 from replay.streams.protocol import ProtocolError
 from replay.tests.test_hedged_maker_pricing import snapshot
@@ -53,15 +53,33 @@ def body(family, **values):
     return s
 
 
+def quoting(t, path, family, orders=0, full=0, **over):
+    """Every order rested a minute; those not completely filled were outbid and cancelled."""
+    return [t, 0, path, "policy", "quoting", dict(
+        family=family, rested=orders, rested_ns=orders * 60 * SECOND, filled=full,
+        cancelled={"ok": orders - full} if orders > full else {}, rejected={}, censored={}, quote_blocks={},
+        hedge_blocks={}) | over]
+
+
 def summaries(t, path, mode="policy", **values):
-    """All size in the moneyline; the event equals the family sum."""
-    return [[t, 0, path, mode, "summary", body(f, **(values if f in ("moneyline", "event") else
+    """All size in the moneyline; the event equals the family sum. Policy paths first say how they quoted."""
+    orders, full = values.get("orders", 0), values.get("filled", 0) // (10 * E18)
+    before = [quoting(t, path, f, *((orders, full) if f == "moneyline" else ()))
+              for f in FAMILIES[:3]] if mode == "policy" else []
+    return before + [[t, 0, path, mode, "summary", body(f, **(values if f in ("moneyline", "event") else
             {"incomplete": False, "net": None} if values.get("incomplete") else {}))] for f in FAMILIES]
 
 
 def fill(path, t=10 * SECOND, qty=10_000_000, order=1, **over):
     return [t, 0, path, "policy", "fill", dict(id=order, market=PM, book=X, claim="c", price=4000, qty=qty,
-            mode="at", trade=[5, 0, t], drop=[4, 1, t - 1], fee=0, flags=[]) | over]
+            mode="at", trade=[5, 0, t], drop=[4, 1, t - 1], fee=0, flags=[], rested_ns=4 * SECOND, hedge_best=5400,
+            hedge_last=5500, h0=5500, bid0=3900) | over]
+
+
+def marks(path, t, lot):
+    """The three readings after a fill at ``t``; ``lot`` is numbered like an attempt's."""
+    return [[t + h, 0, path, "policy", "mark", dict(fill=lot, horizon_ns=h, bid=3900, ask=4100, reason="ok",
+             hedge_bid=5300, hedge_ask=5600, hedge_reason="ok")] for h in HORIZONS]
 
 
 def attempt(path, t, id, lots, qty, stage="primary", book=Y, limit=5900, **over):
@@ -98,15 +116,21 @@ def example():
             *summaries(END, "O", slippage=-12 * CENT, **done), *summaries(END, "O", "unhedged", **unhedged), *coverage()]
 
 
+def order(r):
+    return r[0], (*PATHS, None).index(r[2]), r[3] == "unhedged", LAST.get(r[4], 0)
+
+
 def ordered(rows):
-    """Sort into §7 order and remap lot references, which name the draft's fill order."""
+    """Add the marks, sort into §7 order and remap lot references, which name the draft's fill order."""
     fills = [r for r in rows if r[4] == "fill"]
-    rows = sorted(rows, key=lambda r: (r[0], (*PATHS, None).index(r[2]), r[3] == "unhedged", r[4] == "summary"))
+    rows = sorted([*rows, *(m for n, f in enumerate(fills) for m in marks(f[2], f[0], n))], key=order)
     number = {id(r): n for n, r in enumerate(rows)}
     remap = [number[id(f)] for f in fills]
     for r in rows:
         if r[4] == "attempt":
             r[5]["lots"] = [remap[i] for i in r[5]["lots"]]
+        elif r[4] == "mark":
+            r[5]["fill"] = remap[r[5]["fill"]]
     return rows
 
 
@@ -269,6 +293,39 @@ class ReaderTests(OutputCase):
             "void stress": [lambda r: at(r, "summary", family="event")["body"]["voids"][3].__setitem__(5, "1"),
                             lambda r: at(r, "summary", family="event")["body"]["voids"].reverse()],
             "block counters": [both("blocks", {"rain": "1"}), both("blocks", {"fee": "0"})],
+            "quoted hedge": [set_("fill", "hedge_last", "5300"), set_("fill", "hedge_best", "5901")],
+            "before the order rested": [set_("fill", "rested_ns", None)],
+            "rest time": [set_("fill", "rested_ns", str(11 * SECOND))],
+            "origin mark changed": [set_("fill", "h0", "5400"), set_("result", "h0", ["5400"]),
+                                    set_("result", "h0", [None])],
+            "mark reference": [set_("mark", "fill", "2"), set_("mark", "fill", "1"), set_("mark", "horizon_ns", "2"),
+                               lambda r: r.insert(r.index(at(r, "mark")) + 1, deepcopy(at(r, "mark")))
+                               or self.renumber(r)],
+            "mark time": [lambda r: at(r, "mark").update(t_ns=str(11 * SECOND - 1)),
+                          set_("mark", "horizon_ns", str(5 * SECOND)), several(
+                *(set_("mark", k, v) for k, v in (("bid", None), ("ask", None), ("reason", "end"), ("hedge_bid", None),
+                                                  ("hedge_ask", None), ("hedge_reason", "end"))))],
+            "mark after the end": [several(set_("mark", "reason", "end"), set_("mark", "bid", None),
+                                           set_("mark", "ask", None))],
+            "unreadable mark": [set_("mark", "reason", "stale"), set_("mark", "hedge_reason", "book")],
+            "crossed mark": [set_("mark", "ask", "3900")],
+            "marks differ": [set_("mark", "bid", "3800"), several(
+                set_("mark", "reason", "stale"), set_("mark", "bid", None), set_("mark", "ask", None))],
+            "marks for every fill": [lambda r: self.drop(r, at(r, "mark", nth=2))],
+            "quoting order": [set_("quoting", "family", "spread"), lambda r: self.drop(r, at(r, "quoting"))],
+            "missing quoting": [lambda r: self.drop(r, at(r, "quoting", nth=2))],
+            "quoting reasons": [set_("quoting", "cancelled", {"rain": "1"}),
+                                set_("quoting", "quote_blocks", {"recovery": "1"})],
+            "quoting counters": [set_("quoting", "rejected", {"miss": "0"})],
+            "every order ends once": [set_("quoting", "cancelled", {"ok": "1"}), set_("quoting", "filled", "0")],
+            "completely filled": [several(set_("quoting", "filled", "0"), set_("quoting", "cancelled", {"ok": "1"}))],
+            "rested orders": [set_("quoting", "rested", "0"), set_("quoting", "rested", "2")],
+            "resting time": [set_("quoting", "rested_ns", str(4 * SECOND - 1)),
+                             set_("quoting", "rested_ns", "1", nth=1)],
+            "refusals by side": [both("blocks", {"fee": "1"}), set_("quoting", "hedge_blocks", {"fee": "1"}),
+                                 several(set_("summary", "blocks", {"fee": "2"}, family="moneyline"),
+                                         set_("quoting", "hedge_blocks", {"fee": "1"}),
+                                         set_("quoting", "quote_blocks", {"fee": "1"}))],
             "inherited lots": [lambda r: at(r, "summary", mode="unhedged", family="event") and [
                 at(r, "summary", mode="unhedged", family=f)["body"].update(orders="2") for f in ("moneyline", "event")]],
         }
@@ -351,7 +408,7 @@ class ReaderTests(OutputCase):
     def test_breach_and_missing_mark_reach_the_evaluator(self):
         t = 10 * SECOND
         breach = [t, 0, "N", "policy", "breach", dict(market=None, lot=0, reason="loss", observed=31, limit=30)]
-        rows = [fill("N"), breach, attempt("N", t, 1, [0], 1000, due_ns=t + 250 * MS),
+        rows = [fill("N", h0=None), breach, attempt("N", t, 1, [0], 1000, due_ns=t + 250 * MS),
                 result("N", t + 250 * MS, 1, 1000, 0, [[5500, 1000, 0]], h0=[None], h1=None)]
         values = dict(orders=1, filled_orders=1, filled=10 * E18, paired=10 * E18, unattributed=50 * CENT)
         got = self.read(self.cell(deepcopy(rows), values))
@@ -778,7 +835,7 @@ class Driven:
 
     def __init__(self, path, space, log):
         self.path, self.log = path, log
-        self.ledger, self.risk, self.control = Ledger(space), Risk(space), Ledger(space)
+        self.ledger, self.risk, self.control, self.quoting = Ledger(space), Risk(space), Ledger(space), Quoting()
         self.buy = space.leg(PM, (PM + "1", "outcome"), self.claim(space, PM + "1"))
         self.hedge = space.leg(KALSHI, (KALSHI, "complement"), self.claim(space, KALSHI, "complement"))
 
@@ -794,7 +851,10 @@ class Driven:
         leg = self.buy
         assert self.risk.entry(1, t - SECOND, leg, 4000, qty, PM_MAKER, "kalshi", 6100, KALSHI_TAKER) is None
         n = self.emit(t, "fill", dict(id=1, market=leg.market, book=list(leg.book), claim=leg.claim, price=4000,
-                                      qty=qty, mode="at", trade=[5, 0, t], drop=[4, 1, t - 1], fee=0, flags=[]))
+                                      qty=qty, mode="at", trade=[5, 0, t], drop=[4, 1, t - 1], fee=0, flags=[],
+                                      rested_ns=SECOND // 2, hedge_best=5400, hedge_last=5500, h0=5500, bid0=3900))
+        self.log += marks(self.path, t, n)
+        self.quoting.end("moneyline", "filled", rested_ns=SECOND // 2)
         for ledger in (self.ledger, self.control):
             ledger.order("moneyline")
             ledger.fill(n, t, 1, leg, 4000, qty, 0, 5500, 3900)
@@ -817,6 +877,8 @@ class Driven:
         for venue, log in self.risk.capital.items():
             for t, high, end in log:
                 self.emit(t, "capital", dict(venue=venue, high=high, end=end))
+        for row in quoting_bodies(self.quoting, self.risk):
+            self.emit(END, "quoting", row)
         for mode, report in (("policy", self.ledger.close(self.risk)), ("unhedged", self.control.close())):
             for row in report["summaries"]:
                 if mode == "unhedged" and row["family"] == "event":
@@ -856,11 +918,13 @@ class PipelineTests(OutputCase):
     @staticmethod
     def number(rows):
         """§7 order. Each path has one fill, so its lot is that path's fill row."""
-        rows = sorted(rows, key=lambda r: (r[0], (*PATHS, None).index(r[2]), r[3] == "unhedged", r[4] == "summary"))
+        rows = sorted(rows, key=order)
         lots = {r[2]: n for n, r in enumerate(rows) if r[4] == "fill"}
         for r in rows:
             if r[4] == "attempt":
                 r[5]["lots"] = [lots[r[2]]]
+            elif r[4] == "mark":
+                r[5]["fill"] = lots[r[2]]
         return rows
 
     def test_hand_example_reconciles(self):
@@ -892,11 +956,11 @@ class PipelineTests(OutputCase):
                     body["adverse"] -= CENT
         mutate(shift, "spread")
         mutate(lambda rows: each("result")(rows)[0].update(h1=5500), "adverse")
-        mutate(lambda rows: each("result")(rows)[0].update(h0=[5400]), "spread")
-        mutate(lambda rows: each("result", "O")(rows)[1].update(h0=[5400]), "origin mark changed")
+        mutate(lambda rows: [each("result")(rows)[0].update(h0=[5400]), each("fill")(rows)[0].update(h0=5400)],
+               "spread")
         mutate(lambda rows: each("fill")(rows)[0].update(price=3900), "reconcile net")
         mutate(lambda rows: each("fill")(rows)[0].update(claim="other"), "claim is not in the snapshot")
-        mutate(lambda rows: rows[-1][5].update(family="total"), "coverage family")
+        mutate(lambda rows: rows[-2][5].update(family="total"), "coverage family")
         mutate(lambda rows: [b.update(book=[KALSHI, "outcome"]) for b in each("attempt")(rows)],
                "hedge claim is not in the snapshot")
         mutate(lambda rows: [v.__setitem__(4, "2") for b in each("summary")(rows) if b["voids"] for v in b["voids"]],
