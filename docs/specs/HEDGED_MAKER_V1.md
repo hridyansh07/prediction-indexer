@@ -257,7 +257,7 @@ quoting and summaries. Exact bodies:
 | mark | `{fill,horizon_ns,bid,ask,reason,hedge_bid,hedge_ask,hedge_reason}` displayed prices after a fill row, by fill then horizon |
 | quoting | `{family,rested,rested_ns,filled,cancelled,rejected,censored,quote_blocks,hedge_blocks}` once per path and family at the end, before its summaries |
 | summary | `{family,orders,filled_orders,filled,imputed,missed,flagged,paired,on_time,exited,held,pending,late5,late30,raw5,raw30,restarts,excluded_ns,overruns,blocks,spread,adverse,slippage,unattributed,residual_floor,maker_fees,hedge_fees,exit_fees,net,without_imputed,conditional,peak_loss,peak_stress,peak_capital,voids,eligible,incomplete}` |
-| capital | `{venue,high,end}` capital in use, once per venue and changed timestamp, high within it |
+| capital | `{venue,high,end}` capital in use, once per venue and changed timestamp, high within it; signed, since a credited sale can exceed what is still in use, while peaks start at zero |
 | coverage | `{market,family,prints,linked,reason}` last, once per file in market order, null path and mode; native volumes and null reason if admitted, null volumes if excluded |
 
 End summaries in moneyline/spread/total/event order; unhedged has only these.

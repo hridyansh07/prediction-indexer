@@ -430,6 +430,10 @@ class ReaderTests(OutputCase):
         good = [capital(1, "kalshi", 4, 0), capital(1, "polymarket", 5, 5), capital(2, "polymarket", 7, 6)]
         self.assertEqual(list(run(*good).capital()), [(1, "N", "kalshi", 4, 0), (1, "N", "polymarket", 5, 5),
                                                       (2, "N", "polymarket", 7, 6)])
+        # Credited sales can exceed what is still in use. Peaks start from nothing in use.
+        credited = [capital(1, "kalshi", 4, -3), capital(2, "kalshi", -1, -2), capital(2, "polymarket", -5, -5)]
+        self.assertEqual([row[2:] for row in run(*credited, peak=(4, 0)).capital()],
+                         [("kalshi", 4, -3), ("kalshi", -1, -2), ("polymarket", -5, -5)])
         for rows, message in ((good[:2], "peak_capital"), ([*good, good[-1]], "one capital row"),
                               ([capital(1, "kalshi", 4, 5)], "capital high")):
             with self.subTest(message), self.assertRaisesRegex(ProtocolError, message):
@@ -667,8 +671,8 @@ class EvaluatorTests(unittest.TestCase):
             now, end, log = 0, 0, []
             for _ in range(40):
                 now += rng.randrange(1, 4)
-                end = rng.randrange(50)
-                log.append([now, max(end, rng.randrange(60)), end])
+                end = rng.randrange(-15, 50)  # Below zero once sales bring in more than is in use.
+                log.append([now, max(end, rng.randrange(-15, 60)), end])
             logs.append(log)
         runs = [Result({}, "", {}, capital=lambda log=log: iter([(t, "N", "kalshi", h, e) for t, h, e in log]))
                 for log in logs]
@@ -679,6 +683,11 @@ class EvaluatorTests(unittest.TestCase):
         a, b = [[1, 6, 6], [2, 6, 0]], [[2, 6, 6], [3, 6, 0]]
         self.assertEqual(ev.concurrent_capital([Result({}, "", {}, capital=lambda x=x: iter(
             [(t, "P", "polymarket", h, e) for t, h, e in x])) for x in (a, b)])["P"]["polymarket"], 12)
+        # Cash one game brought in offsets what another uses at that venue, never below nothing.
+        for logs, peak in (([[[1, 0, -4]], [[2, 6, 6]]], 2), ([[[1, -4, -4]]], 0)):
+            self.assertEqual(ev.concurrent_capital([Result({}, "", {}, capital=lambda x=x: iter(
+                [(t, "P", "polymarket", h, e) for t, h, e in x])) for x in logs])["P"]["polymarket"], peak)
+            self.assertEqual(concurrent_peak(logs), peak)
 
     def test_unknown_exposure_and_attribution(self):
         b = Block()
