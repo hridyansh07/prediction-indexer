@@ -36,6 +36,13 @@ class SameVenueComplement(ComplementReader):
         self.v2 = self.policy["version"] == 2
         self.snapshot_sha256 = self.inputs.prepared.sha256
         self.unevaluated = self.experiment.unevaluated_fields
+        # Policy 2 results without a payload are constants; sharing them lets the
+        # runtime skip committing the same result again.
+        self.constant = {(status, value): Observation(status, (), value, () if value else self.unevaluated,
+                                                      context_free=True)
+                         for status, value in ((ONE_SIDED, None), (DEPTH_LIMITED, None), ("LOCKED", None),
+                                               ("CROSSED", None), ("NOT_CROSSED", None),
+                                               (EVALUATED, "GROSS_NONPOSITIVE"))} if self.v2 else None
 
     # -- binding -----------------------------------------------------------------
     def bind(self, initial):
@@ -74,31 +81,32 @@ class SameVenueComplement(ComplementReader):
             reasons.append(reason(value))
         return tuple(reasons)
 
-    def _limited(self, fills):
-        # V1 recorded the fillable quantity; policy 2 keeps reasons categorical.
-        return () if self.v2 else (str(min(f.filled_atoms for f in fills)),)
+    def _constant(self, status, fills=None):
+        """A payload-free result; V1 recorded the fillable quantity of a limited one."""
+        if self.v2:
+            return self.constant[status, None]
+        reasons = () if fills is None else (str(min(f.filled_atoms for f in fills)),)
+        return Observation(status, reasons, fields=self.unevaluated, context_free=True)
 
     def evaluate(self, entity, views, context):
         metadata = complement_metadata(self, entity)
         size, venue, direction = metadata.size, metadata.venue, metadata.direction
         plain_fields = self.unevaluated
-        if any(view.validity != "usable" for view in views):
+        if any([view.validity != "usable" for view in views]):
             return Observation(UNUSABLE, self._unusable(views), fields=plain_fields, context_free=True)
         if venue == "limitless":
             view = views[0]
             bid, ask = view.fills["bid"][size], view.fills["ask"][size]
             if not view.bid_present or not view.ask_present:
-                return Observation(ONE_SIDED, fields=plain_fields, context_free=True)
+                return self._constant(ONE_SIDED)
             if bid.depth_limited or ask.depth_limited:
-                return Observation(DEPTH_LIMITED, self._limited((bid, ask)), fields=plain_fields,
-                                   context_free=True)
-            status = "LOCKED" if bid.cost == ask.cost else ("CROSSED" if bid.cost > ask.cost else "NOT_CROSSED")
-            return Observation(status, fields=plain_fields, context_free=True)
-        if self.v2:
-            crossed = tuple(reason({"leg": i, "kind": "self_crossed"})
-                            for i, view in enumerate(views) if view.crossed)
-            if crossed:
-                return Observation(SELF_CROSSED, crossed, fields=plain_fields, context_free=True)
+                return self._constant(DEPTH_LIMITED, (bid, ask))
+            return self._constant("LOCKED" if bid.cost == ask.cost else
+                                  "CROSSED" if bid.cost > ask.cost else "NOT_CROSSED")
+        if self.v2 and any([view.crossed for view in views]):
+            return Observation(SELF_CROSSED, tuple(reason({"leg": i, "kind": "self_crossed"})
+                                                   for i, view in enumerate(views) if view.crossed),
+                               fields=plain_fields, context_free=True)
         projected = venue == "kalshi"
         if projected:
             side = "bid"
@@ -106,18 +114,20 @@ class SameVenueComplement(ComplementReader):
         else:
             side = "ask" if direction == "long" else "bid"
             fills = [view.fills[side][size] for view in views]
-        if any(not view.present(side) for view in views):
-            return Observation(ONE_SIDED, fields=plain_fields, context_free=True)
-        if any(fill.depth_limited for fill in fills):
-            return Observation(DEPTH_LIMITED, self._limited(fills), fields=plain_fields,
-                               context_free=True)
+        cost, limited = 0, False
+        for view, fill in zip(views, fills):
+            if not view.present(side):
+                return self._constant(ONE_SIDED)
+            limited = limited or fill.depth_limited
+            cost += fill.cost
+        if limited:
+            return self._constant(DEPTH_LIMITED, fills)
         gross_scale, unit = metadata.gross_scale, metadata.unit
         # Projected BUY costs are P-p, so U-cost is exactly bid_1+bid_2-U.
-        gross = (unit - sum(f.cost for f in fills) if direction in ("long", "both_bids")
-                 else sum(f.cost for f in fills) - unit)
+        gross = unit - cost if direction in ("long", "both_bids") else cost - unit
         if gross <= 0:
-            return Observation(EVALUATED, (), "GROSS_NONPOSITIVE",
-                               () if self.v2 else ("SKIPPED", None), context_free=True)
+            return (self.constant[EVALUATED, "GROSS_NONPOSITIVE"] if self.v2 else
+                    Observation(EVALUATED, (), "GROSS_NONPOSITIVE", ("SKIPPED", None), context_free=True))
         fee_direction = "SELL" if direction == "short" else "BUY"
         legs = tuple(dict(leg._asdict(), fill=fill) for leg, fill in zip(metadata.fee_legs, fills))
         assessment = self.bridge.assess(experiment=self.experiment.experiment_sha256,

@@ -236,6 +236,7 @@ class Runtime:
         self.live = {}      # book -> entities a mere touch of the book concerns (see _select)
         self.current = {}
         self._plain_costs = {}
+        self._context = None, None
         self.open_measurements = {}
         self.denominators, self.denominator_cost = {}, 0
         self.reasons, self.reason_list = {}, []
@@ -735,7 +736,7 @@ class Runtime:
         if memo is not None and entity_id not in dirty:
             observation = memo[0]
         else:
-            observation = self._fresh(entity, self._views(entity, time), time)
+            observation = self._fresh(entity, self._views(entity, time), time, memo)
             if memo is not None and memo[0] is observation:
                 pass  # a shared constant result: nothing new is retained
             elif observation.context_free and entity_id in self.plans_of:
@@ -782,10 +783,14 @@ class Runtime:
             index += 1
         return spread, index
 
-    def _fresh(self, entity, views, time):
-        context = Context(time, self.risk_sequence, self.scope,
-                          self.experiment.experiment_sha256, self.game.view if self.game is not None else None)
-        observation = self.strategy.evaluate(entity, views, context)
+    def _fresh(self, entity, views, time, memo=None):
+        inputs = (time, self.risk_sequence, self.scope, self.experiment.experiment_sha256,
+                  self.game.view if self.game is not None else None)
+        if inputs != self._context[0]:
+            self._context = inputs, Context(*inputs)  # one immutable context per cut
+        observation = self.strategy.evaluate(entity, views, self._context[1])
+        if memo is not None and memo[0] is observation:
+            return observation  # this very object passed the checks below before
         require(type(observation) is Observation and observation.status in self.statuses,
                 "observation status")
         require(len(observation.fields) == len(self.experiment.measurement_fields),
