@@ -16,7 +16,7 @@ V1 measures two-leg all-BUY taker complete sets inside one pinned bundle scope.
 and partition one EXHAUSTIVE space. No names or prices establish equivalence.
 Every cross-venue book pair is admitted or rejected visibly. Uncaptured members
 receive their own NOT_CAPTURED denominators. Enumeration is sorted and capped at
-4,096 candidate pairs per scope before the configured size sweep; excess fails.
+24,576 candidate pairs per scope before the configured size sweep; excess fails.
 
 The SDK owns fills, trust, same-time staging, exact denominators, episodes,
 quote slices, optional time-shift controls, and bounds. The strategy explicitly

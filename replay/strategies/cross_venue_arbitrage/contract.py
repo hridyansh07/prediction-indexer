@@ -18,7 +18,7 @@ from replay.streams.protocol import obj, require
 
 STRATEGY = "cross_venue_arbitrage_v1"
 SETTLEMENT = "normal_resolution_only"
-MAX_PAIRS = 4096
+MAX_PAIRS = 24576
 SCALE = 36
 UNIT = 10 ** SCALE
 DIAGNOSTICS = ("SELF_CROSSED_LEG", "ECONOMICS_UNKNOWN", "VALUATION_UNKNOWN")
