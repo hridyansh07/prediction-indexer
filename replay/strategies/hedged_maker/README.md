@@ -18,7 +18,7 @@ an unhedged control ledger fed by the same fills.
 | `pricing.py` | Admission, stage limits, depth walks, taken depth, fees |
 | `risk.py` | Limits, stops, clocks and capital of one path |
 | `strategy.py` | The event loop: `Board` (shared, read only) and `Policy` (one path) |
-| `accounting.py` | Lots, hedges, exits and money of one path |
+| `accounting.py` | Lots, hedges, exits, money and order endings of one path |
 | `output.py` | Row writer, strict reader and the independent money check |
 | `evaluate.py` | The frozen evaluation across games |
 | `protocol.py` | Freezes the protocol over built event packages; hands pool results to the evaluator |
@@ -41,6 +41,11 @@ Output is `{direction}/{scenario}/{maker ms}-{hedge ms}/maker.json` with
 `maker.ndjson.zst`, twenty in all, then `summary.json`, `manifest.json` and
 `content_receipt.json`. `finish` reads every file back through the strict
 reader and the independent money check before it writes the receipt.
+
+Each file also keeps observations no decision or verdict reads (spec §7): what every
+fill was quoted against and how long it waited, displayed prices 1, 5 and 30 seconds
+later (`mark` rows), and per market family how long orders rested, how they ended and
+whether quotes or hedges were refused (`quoting` rows).
 
 ## Evaluating a roster on the replay pool
 

@@ -174,7 +174,8 @@ class Flight:
 
 
 class Risk:
-    """``events`` holds stop and breach rows, ``blocks[family][reason]`` refusals.
+    """``events`` holds stop and breach rows, ``blocks[family][reason]`` all refusals and
+    ``hedge_blocks`` those of hedges and exits among them.
 
     ``capital[venue]`` lists [t_ns, high, end] of capital in use, one entry per
     changed timestamp, for ``concurrent_peak``.
@@ -194,6 +195,7 @@ class Risk:
         self.stopped = None
         self.events, self.active = [], set()
         self.blocks = {f: Counter() for f in FAMILIES}
+        self.hedge_blocks = {f: Counter() for f in FAMILIES}
         self.overruns = Counter()
 
     # --- state ---
@@ -307,7 +309,7 @@ class Risk:
         # A buy replaces the hold on its own units; round what the lot keeps up.
         moved = [0 if sell else x.hold * q // x.held for x, q in rows]
         if self.used[leg.venue] - sum(moved) + cash > CAPITAL:
-            self.block(own.family, "capital")
+            self.block(own.family, "capital", hedge=True)
             return "capital"
         for (x, q), hold in zip(rows, moved):
             x.committed += q
@@ -380,8 +382,10 @@ class Risk:
             self.stopped = reason
             self._event("stop", now, market, lot, reason, observed, limit)
 
-    def block(self, family, reason):
+    def block(self, family, reason, *, hedge=False):
         self.blocks[family][reason] += 1
+        if hedge:
+            self.hedge_blocks[family][reason] += 1
 
     # --- internals ---
 

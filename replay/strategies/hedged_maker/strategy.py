@@ -23,10 +23,10 @@ from replay.streams.protocol import require
 from replay.supervisor import write_json_durable
 
 from . import pricing
-from .accounting import Ledger
+from .accounting import Ledger, Quoting
 from .contract import RUNS, Inputs, manifest_of, run_name, summary_of, unit
-from .output import (BASE, DIRECTIONS, MARKET_TYPES, MS, PATHS, SCENARIOS, SECOND, MakerWriter, read_result,
-                     reconciler, summary_body)
+from .output import (BASE, DIRECTIONS, HORIZONS, MARKET_TYPES, MS, PATHS, SCENARIOS, SECOND, MakerWriter,
+                     quoting_bodies, read_result, reconciler, summary_body)
 from .pricing import Debits, FeeOrder, stage_limit
 from .risk import (HARD_AGE, KALSHI_MAKER, KALSHI_MAKER_FREE, KALSHI_TAKER, MARKET_QTY, ORDER_QTY, PM_MAKER,
                    PM_TAKER, QTY, Risk)
@@ -39,11 +39,13 @@ RETRY = 100 * MS
 REJOIN = 500 * MS
 WIND_DOWN = 6 * SECOND
 MEMO = 200_000
+MARK_COST = 256  # retained bytes of one fill waiting for one reading
 TAKER = {"kalshi": KALSHI_TAKER, "polymarket": PM_TAKER}
 MAKER = {("kalshi", "on"): KALSHI_MAKER, ("kalshi", "off"): KALSHI_MAKER_FREE,
          ("polymarket", "on"): PM_MAKER, ("polymarket", "off"): PM_MAKER}
 REJECTS = {"off_grid": "grid", "no_rule": "grid", "size": "minimum", "occupied": "occupied",
            "cross": "miss", "self_cross": "miss"}
+CENSORS = {"event_end": "end", "recovery": "recovery", "off_grid": "grid"}  # otherwise the route went
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -133,6 +135,56 @@ def view(pair, debits=None):
     return (pair.top, *best), ((walks[0], best[1]), (walks[1], best[0]))
 
 
+class Marks:
+    """Displayed prices 1, 5 and 30 s after each fill, for the record only.
+
+    Its timers run after every cut at their time and read the shared public books. They
+    wake no policy, so nothing here can change a decision. Paths that filled on the same
+    route at the same time share one reading.
+    """
+
+    def __init__(self, board):
+        self.board, self.due = board, {}
+
+    def watch(self, now, line, policy, lot):
+        for horizon in HORIZONS:
+            key = now + horizon, line.index
+            if key not in self.due:
+                self.due[key] = []
+                if key[0] < self.board.end:
+                    self.board.engine.timer(key[0], 0, self._read, key, line)
+            self.board.engine.budget.charge(MARK_COST)
+            self.due[key].append((policy, lot, horizon))
+
+    def _read(self, key, line):
+        route = line.route
+        self._write(key, *self._top(line.maker, route.book, route.claim),
+                    *self._top(line.hedge, route.hedge_book, route.hedge_claim))
+
+    def _top(self, market, book, claim):
+        """(bid, ask, reason) displayed for one native book; our own taking is not removed."""
+        token, reason = market.pair.keys.index(book), "ok"
+        if market.legs is None or market.legs[token].claim != claim:
+            reason = "route"
+        elif not market.usable:
+            reason = "book"
+        elif not self.board.fresh(market.venue, self.board.engine.now):
+            reason = "stale"
+        return (*(market.top(book) if reason == "ok" else (None, None)), reason)
+
+    def _write(self, key, *prices):
+        names = "bid ask reason hedge_bid hedge_ask hedge_reason".split()
+        waiting = self.due.pop(key)
+        self.board.engine.budget.release(MARK_COST * len(waiting))
+        for policy, lot, horizon in waiting:
+            policy.output.mark(policy, self.board.engine.now, self.board.engine.scope, lot, horizon,
+                               dict(zip(names, prices)))
+
+    def finish(self):
+        for key in sorted(self.due):
+            self._write(key, None, None, "end", None, None, "end")
+
+
 class Board:
     def __init__(self, inputs, output, *, select=None):
         self.inputs, self.output = inputs, output
@@ -147,6 +199,7 @@ class Board:
         self.stale = dict.fromkeys(DIRECTIONS["make_pm"])
         self.eligible = False
         self.scope, self.due, self.memo = None, {}, {}
+        self.marks = Marks(self)
         self._lines()
         self.policies, self.groups = [], {(d, s): [] for d in DIRECTIONS for s in SCENARIOS}
         for run in RUNS:
@@ -330,6 +383,7 @@ class Board:
     def finish(self):
         for policy in self.policies:
             policy.finish(self.end)
+        self.marks.finish()
 
 
 # -- one path ------------------------------------------------------------------------
@@ -344,6 +398,7 @@ class Policy:
         self.path = board.engine.path(label, VARIANTS[path], dict.fromkeys(DIRECTIONS[direction], lags), self._listen)
         self.risk, self.ledger = Risk(board.inputs.outcomes), Ledger(board.inputs.outcomes)
         self.control = Ledger(board.inputs.outcomes) if cell == BASE else None
+        self.quoting = Quoting()
         self.ledgers = (self.ledger, self.control) if self.control else (self.ledger,)
         self.debits, self.spent, self.levels = Debits(), {}, {}  # market -> levels ever, now debited
         self.seen = {}  # market -> own view when last compared
@@ -483,14 +538,18 @@ class Policy:
         elif event.kind == "censor" and event.remaining:
             for ledger in self.ledgers:  # It may have filled: the reservation stays to the end.
                 ledger.unknown(rest.line.leg.family)
-            self._gone(rest)
-        else:
-            if event.kind == "reject":
-                self.risk.block(rest.line.leg.family, REJECTS.get(event.reason, "book"))
+            self._gone(now, rest, "censored", CENSORS.get(event.reason, "route"))
+        elif event.kind == "reject":
+            reason = REJECTS.get(event.reason, "book")
+            self.risk.block(rest.line.leg.family, reason)
             self.risk.terminate(rest.id, now)
-            self._gone(rest)
+            self._gone(now, rest, "rejected", reason)
+        else:
+            self.risk.terminate(rest.id, now)
+            self._gone(now, rest, "cancelled", event.reason or rest.reason)
 
-    def _gone(self, rest):
+    def _gone(self, now, rest, how, reason=None):
+        self.quoting.end(rest.line.leg.family, how, reason, None if rest.since is None else now - rest.since)
         del self.orders[rest.id], self.resting[rest.line.index]
         self.scan = True
 
@@ -507,7 +566,9 @@ class Policy:
         self.output.add(self, "fill", dict(
             id=rest.id, market=line.maker.name, book=line.route.book, claim=line.route.claim,
             price=rest.quote.price, qty=event.qty, mode=event.mode, trade=event.trade, drop=event.drop,
-            fee=fee, flags=list(event.flags)), lot)
+            fee=fee, flags=list(event.flags), rested_ns=None if rest.since is None else now - rest.since,
+            hedge_best=rest.quote.hedge_best, hedge_last=rest.quote.last, h0=h0, bid0=bid0), lot)
+        self.board.marks.watch(now, line, self, lot)
         rest.left -= qty
         exposure = self.exposures.setdefault(line.index, Exposure(line, rest.quote))
         exposure.fresh += qty
@@ -521,7 +582,7 @@ class Policy:
         self.board.wake(now + HEDGE_AGE, self)
         self.board.wake(now + HARD_AGE, self)
         if not rest.left:
-            self._gone(rest)
+            self._gone(now, rest, "filled")
 
     def _best(self, market, book, side):
         return pricing.best(market.pair, book, side, self.synced(market)) if market.usable else None
@@ -715,7 +776,7 @@ class Policy:
             x.again.append((None, "final", qty))  # Our own cancel is on its way.
             return
         else:
-            self.risk.block(x.line.leg.family, reason)
+            self.risk.block(x.line.leg.family, reason, hedge=True)
         if size:
             self._blocked(now, x, stage, size, reason)
         self._next(now, x, stage, qty)
@@ -800,7 +861,7 @@ class Policy:
                 local, remote = local and order.kind != "local", remote and order.kind != "hedge"
                 reason = None  # Already counted as capital.
             if reason:
-                self.risk.block(line.leg.family, reason)
+                self.risk.block(line.leg.family, reason, hedge=True)
             if not line.rules.size(qty) and not line.hedge_rules.size(qty):
                 x.tick = None  # Dust: nothing can trade until more units return.
                 return
@@ -854,12 +915,12 @@ class Output:
 
     def __init__(self, writer):
         self.writer = writer
-        self.paths, self.rows, self.numbers, self.seen = {}, {}, {}, {}
+        self.paths, self.rows, self.numbers, self.seen, self.marks = {}, {}, {}, {}, {}
         self.time = self.scope = None
 
     def attach(self, policy):
         self.paths[policy.name] = policy
-        self.rows[policy.name], self.numbers[policy.name] = [], {}
+        self.rows[policy.name], self.numbers[policy.name], self.marks[policy.name] = [], {}, []
         self.seen[policy.name] = dict.fromkeys(policy.risk.capital, 0)
         return self
 
@@ -870,6 +931,10 @@ class Output:
 
     def add(self, policy, kind, body, lot=None):
         self.rows[policy.name].append((kind, body, lot))
+
+    def mark(self, policy, now, scope, lot, horizon, prices):
+        self.note(now, scope)
+        self.marks[policy.name].append((self.numbers[policy.name][lot], horizon, prices))
 
     def flush(self):
         for name in self.paths:
@@ -890,11 +955,17 @@ class Output:
             for now, high, end in log[seen[venue]:]:
                 self.writer.row(now, self.scope, name, "policy", "capital", dict(venue=venue, high=high, end=end))
             seen[venue] = len(log)
+        marks = self.marks[name]
+        for n, horizon, prices in sorted(marks, key=lambda x: x[:2]):
+            self.writer.row(self.time, self.scope, name, "policy", "mark", dict(fill=n, horizon_ns=horizon, **prices))
+        marks.clear()
 
     def finish(self, now, scope, coverage, eligible, shape):
         self.note(now, scope)
         for name, policy in self.paths.items():
             self._path(name)
+            for body in quoting_bodies(policy.quoting, policy.risk):
+                self.writer.row(now, scope, name, "policy", "quoting", body)
             for mode, ledger, risk in (("policy", policy.ledger, policy.risk), ("unhedged", policy.control, None)):
                 for row in ledger.close(risk)["summaries"] if ledger else ():
                     if row["family"] == "event":
@@ -928,6 +999,7 @@ class Idle:
         self.direction, self.scenario, self.cell, self.name = direction, scenario, cell, path
         self.risk, self.ledger = Risk(outcomes), Ledger(outcomes)
         self.control = Ledger(outcomes) if cell == BASE else None
+        self.quoting = Quoting()
 
 
 class HedgedMaker:
