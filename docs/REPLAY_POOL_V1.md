@@ -64,6 +64,15 @@ event file or send their result, so a slot rarely waits for the network. Jobs fe
 ahead count as running in `status`. A worker beside the coordinator reads its packages
 directly and fetches nothing. When the cache is full, a fetch waits for a package in use.
 
+**Faster decoding (optional).** `.venv/bin/python replay/native/build.py` compiles the native
+decoder and installs it into that environment; it needs Rust and a C compiler, and `--check`
+says whether it is there. A worker started afterwards keeps a compact copy of each event file
+in its cache (`cuts/`, at most half of `--cache-gb` on top of the event files) and decodes from
+that. Results are byte-identical, so workers with and without it mix freely, and results do not
+record it. The copy is a cache, not evidence: it is checked against the event file entry by entry
+when built, rebuilt if damaged, and skipped for an event it cannot represent. The gain is
+largest when several strategies share an event, because the copy is made once.
+
 Give the build spec a `derivative_cache`. Builders then split the raw windows they share,
 and hash each raw file once instead of once per event.
 

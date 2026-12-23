@@ -201,6 +201,9 @@ def main(argv=None):
             worker = Worker(client, args.cache, slots=args.slots, cache_bytes=int(args.cache_gb * 1e9),
                             ahead=args.ahead if args.ahead is not None else 0 if args.packages_from else 2,
                             local_packages=args.packages_from, builder=builder, log=log)
+            from replay.cut_file import native
+            log("decoding event files natively" if native else
+                "decoding event files in Python; replay/native/build.py installs the faster decoder")
             print(f"finished {worker.work(args.until_idle)} jobs")
             return 0
         if args.command == "submit":

@@ -32,7 +32,9 @@ Settled decisions that older material may contradict:
   ([`ingester/README.md`](ingester/README.md)). `monotonic_ns` is diagnostic
   and boot-scoped, not a cross-lane merge key.
 - Compressed artifacts are exact NDJSON inside one Zstandard frame, with no SBE
-  or custom binary schema ([`encoder/README.md`](encoder/README.md)).
+  or custom binary schema ([`encoder/README.md`](encoder/README.md)). The one
+  exception is a replay worker's cut file: a rebuildable local cache that is
+  never uploaded, archived or named in a result (`replay/cut_file.py`).
 - Targeter v2 is the only targeter
   ([`targeter/README.md`](targeter/README.md),
   [`targeter/v2/SELECTION.md`](targeter/v2/SELECTION.md),
@@ -285,6 +287,14 @@ For standalone codec work, also run:
 
 ```bash
 cargo test --manifest-path encoder/rust/Cargo.toml
+```
+
+For the native replay decoder (`replay/native/`, `replay/cut_file.py`):
+
+```bash
+cargo test --manifest-path replay/native/Cargo.toml
+.venv/bin/python replay/native/build.py   # test_cut_file skips without it
+.venv/bin/python -m unittest replay.tests.test_cut_file
 ```
 
 For normalizer, derivative or risk work:

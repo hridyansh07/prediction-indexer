@@ -19,6 +19,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from replay import cut_file
 from replay.pool import code as codes, package as packages
 from replay.pool.client import Unreachable, free_bytes
 from replay.pool.job import RESULT
@@ -125,6 +126,7 @@ class Worker:
         for stale in (self.root / "work").iterdir():   # an earlier process of this cache died
             shutil.rmtree(stale, ignore_errors=True)
         self.cache = PackageCache(self.root / "packages", cache_bytes, client, local_packages)
+        self.cuts, self.cut_bytes = self.root / "cuts", cache_bytes // 2
         client.log = log
         self.stopping, self.code_lock = client.stop, threading.Lock()
         self.finished = 0
@@ -213,8 +215,10 @@ class Worker:
                 wanted = lambda: held.is_set() and not self.stopping.is_set()
                 with self.cache.use(document["package"], loan["package_bytes"], wanted) as package, self.turn(wanted):
                     started = time.monotonic()   # the job's own time, not its download or its wait
-                    error = self._execute(*codes.child(tree, "replay.pool.job", "run", package, work / "job.json", output),
-                                          held, log_path)
+                    cut_file.trim(self.cuts, self.cut_bytes)
+                    argv, environment = codes.child(tree, "replay.pool.job", "run", package, work / "job.json", output)
+                    environment[cut_file.DIRECTORY] = str(self.cuts)
+                    error = self._execute(argv, environment, held, log_path)
                 marker = RESULT
             seconds = round(time.monotonic() - started, 1)
             if error == "stopped":
