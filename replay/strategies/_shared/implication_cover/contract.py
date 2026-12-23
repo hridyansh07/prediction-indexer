@@ -60,19 +60,24 @@ def baskets(snapshot, policy, scope_index, mode):
         if not venue:
             venue = missing_market.split(":", 1)[0] if missing_market else "unavailable"
         route = digest({"mode": mode, "legs": legs, "missing_market": missing_market})
+        # Equal for every size; shared by the descriptors like ``legs`` and ``proof``.
+        mask_legs = []
+        for k in keys:
+            (status, why), leg = masks.status(k), masks.leg(k)
+            mask_legs.append({"status": status, "reason": why,
+                "space_shape_id": leg.shape_id if leg else None,
+                "claim_id": leg.claim_id if leg else None, "negated": leg.negated if leg else None})
+        ask_sources = [{"instrument": k[0], "orientation": k[1],
+            "kind": "projected_opposite_bid" if a[0].startswith("kalshi:") else "native_ask"}
+            for k, a in zip(sources, keys)]
+        provider = snapshot.get("outcomes", {}).get("provider")
         for size in ([None] if admission else sizes(policy)):
             descriptor = {"venue": venue, "venue_mode": mode, "basket_kind": "IMPLICATION_COVER",
                 "market_id": missing_market or route, "route_id": route, "direction": "buy",
                 "size_contracts": size, "legs": legs, "admission": admission, "implication": proof,
-                "mask_legs": [{"status": masks.status(k)[0], "reason": masks.status(k)[1],
-                    "space_shape_id": masks.leg(k).shape_id if masks.leg(k) else None,
-                    "claim_id": masks.leg(k).claim_id if masks.leg(k) else None,
-                    "negated": masks.leg(k).negated if masks.leg(k) else None} for k in keys],
-                "ask_sources": [{"instrument": k[0], "orientation": k[1],
-                    "kind": "projected_opposite_bid" if a[0].startswith("kalshi:") else "native_ask"}
-                    for k, a in zip(sources, keys)],
+                "mask_legs": mask_legs, "ask_sources": ask_sources,
                 "settlement_model": SETTLEMENT,
-                "outcomes_provider": snapshot.get("outcomes", {}).get("provider")}
+                "outcomes_provider": provider}
             inputs = None if admission else tuple(
                 (("kalshi_complement_ask", int(size)), ("bid", int(size)), ("crossed", None))
                 if k[0].startswith("kalshi:") else (("ask", int(size)), ("crossed", None)) for k in keys)
