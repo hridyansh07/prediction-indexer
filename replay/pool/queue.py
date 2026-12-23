@@ -176,7 +176,8 @@ class Queue:
                 "SELECT job FROM leases WHERE worker = ? AND state = 'failed'", worker)}
             best, best_rank = None, None
             for row in self._all(
-                    f"SELECT rowid, job, kind, package, build_key, environment, {EVENT_INPUT}, priority, state, recheck, worker"
+                    f"SELECT rowid, job, kind, package, build_key, environment, {EVENT_INPUT}, priority, state, recheck, worker,"
+                    " (SELECT bytes FROM packages p WHERE p.package = j.package) size"
                     " FROM jobs j WHERE kind = ? AND environment = ? AND (state = 'queued' OR recheck = 1"
                     " AND state IN ('done','excluded','game_state_unavailable') AND NOT EXISTS (SELECT 1 FROM leases l"
                     " WHERE l.job = j.job AND l.state IN ('active','verifying')))", info["kind"], info["environment"]):
@@ -186,7 +187,9 @@ class Queue:
                 if ((row["job"] in failed_here or row["recheck"] and row["worker"] == worker)
                         and any(can_take(other, row) for other in others)):
                     continue
-                rank = (-row["priority"], row["package"] not in cached, busy.get(row["package"], 0), row["rowid"])
+                # Largest event first: one left for the end would keep a single core busy while the rest wait.
+                rank = (-row["priority"], row["package"] not in cached, busy.get(row["package"], 0), -(row["size"] or 0),
+                        row["rowid"])
                 if best is None or rank < best_rank:
                     best, best_rank = row, rank
             if best is None:
