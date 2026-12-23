@@ -9,6 +9,12 @@ from replay.preparation import encoded, load_snapshot, sha
 from replay.streams.protocol import obj, require
 from replay.supervisor import fsync_directory
 
+try:
+    import orjson
+except ImportError:  # readers of finished output may run without it
+    orjson = None
+_LINE = 1 << 10 | 1 << 5  # orjson.OPT_APPEND_NEWLINE | orjson.OPT_SORT_KEYS
+
 
 def stream_sections(spec):
     """Resolve delivery capabilities before participant launch, never in strategies."""
@@ -76,6 +82,38 @@ class PreparedInput:
         self.bound = True
 
 
+_SCALARS = frozenset((str, int, bool, type(None)))
+_CONTAINERS = frozenset((dict, list, tuple))
+
+
+def _built_in(values):
+    """Whether everything inside is an exact str, int, bool, None, dict, list or tuple."""
+    kinds = set(map(type, values))
+    if kinds <= _SCALARS:
+        return True
+    if not kinds <= _SCALARS | _CONTAINERS:
+        return False
+    for value in values:
+        kind = type(value)
+        if kind in _CONTAINERS and value and not _built_in(value.values() if kind is dict else value):
+            return False
+    return True
+
+
+def encoded_line(value):
+    """``encoded(value) + b"\\n"``.
+
+    For exact built-in types without floats orjson writes the same bytes; what it
+    refuses (wide integers, other key types, lone surrogates) takes the slow path.
+    """
+    if orjson is not None and type(value) is dict and _built_in(value.values()):
+        try:
+            return orjson.dumps(value, option=_LINE)
+        except TypeError:
+            pass
+    return encoded(value) + b"\n"
+
+
 class LineWriter:
     """Exclusive provisional file, one encode/hash/write, bounded independently of tape."""
 
@@ -93,7 +131,7 @@ class LineWriter:
         self.hash = hashlib.sha256()
 
     def append(self, value):
-        payload = encoded(value) + b"\n"
+        payload = encoded_line(value)
         if len(payload) > self.max_line_bytes:
             require(False, f"output line budget: {self.path}; "
                     f"line_bytes={len(payload)} max_line_bytes={self.max_line_bytes}")

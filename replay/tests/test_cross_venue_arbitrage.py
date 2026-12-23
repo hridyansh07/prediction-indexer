@@ -195,10 +195,10 @@ class CrossVenueTests(unittest.TestCase):
         h.populate(pm_home=700, pm_away=600, kalshi_yes=70, kalshi_no=60, quantity=1)
         away = (("kalshi:series", "outcome"), ("polymarket:987", "outcome"))
         obs, _ = self.observe(h, away)
-        self.assertEqual((obs.value_class, obs.payload["gap_gross"]), ("GROSS_NONPOSITIVE", "0"))
+        self.assertEqual((obs.value_class, obs.payload), ("GROSS_NONPOSITIVE", None))  # never written
         ladder(h, 13, "polymarket:987", asks=((601, 10**6),))
         obs, _ = self.observe(h, away)
-        self.assertEqual(int(obs.payload["gap_gross"]), -UNIT//1000)
+        self.assertEqual(obs.value_class, "GROSS_NONPOSITIVE")
         ladder(h, 14, "polymarket:987", asks=((599, 10**6),))
         obs, _ = self.observe(h, away)
         self.assertEqual(int(obs.payload["gap_net"]), UNIT//1000)

@@ -246,10 +246,39 @@ def pairs(values):
     return result
 
 
+def _canonical_row(data):
+    """The value of a line that is exactly its own canonical encoding, else ``None``.
+
+    Re-encoding the parsed value to the very same bytes proves that the strict parse
+    below would accept the line and return the same value: a repeated key, a constant
+    such as NaN, an integer outside 64 bits or any other spelling changes the bytes.
+    """
+    global _orjson
+    if _orjson is None:
+        try:
+            import orjson as _orjson
+        except ImportError:
+            _orjson = False
+    if not _orjson:
+        return None
+    try:
+        value = _orjson.loads(data)
+        return value if _orjson.dumps(value, option=_CANONICAL_LINE) == data else None
+    except (ValueError, TypeError):
+        return None
+
+
+_CANONICAL_LINE = 1 << 10 | 1 << 5  # orjson.OPT_APPEND_NEWLINE | orjson.OPT_SORT_KEYS
+
+
 def decode(data, limit):
     """Strict JSON for configuration/output readers: duplicate keys and NaN or
     Infinity constants are rejected. The stream Decoder uses orjson.loads."""
     require(type(data) is bytes and len(data) <= limit, "entry limit")
+    if data[-1:] == b"\n":  # an evidence row; documents take the strict parse
+        value = _canonical_row(data)
+        if value is not None:
+            return value
     try:
         return json.loads(
             data, object_pairs_hook=pairs, parse_constant=lambda _: require(False)
@@ -557,7 +586,7 @@ class Decoder:
 
     def __init__(self, run_id, attempt_id, expected_initial, max_entry_bytes, *, sections=SECTIONS):
         global _orjson
-        if _orjson is None:
+        if not _orjson:
             import orjson as _orjson
 
         self.run_id, self.attempt_id = run_id, attempt_id

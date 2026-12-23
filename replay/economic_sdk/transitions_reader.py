@@ -162,7 +162,6 @@ def _ladder(value, scale, descending):
 
 def _venue(row, kind):
     """The flat optional venue-time keys of section 3.3; absent keys are omitted, never null."""
-    present = {name for name in VENUE if name in row}
     if "venue_ns" in row:
         last = _big(row["venue_ns"])
         require("venue_kind" in row and "venue_res" in row, "venue time kind/resolution")
@@ -170,15 +169,18 @@ def _venue(row, kind):
         if "venue_first_ns" in row:
             require(kind != "trade" and _big(row["venue_first_ns"]) < last, "venue time order")
     else:
-        require(not present & {"venue_first_ns", "venue_kind", "venue_res"}, "venue time without venue_ns")
+        require(not ("venue_first_ns" in row or "venue_kind" in row or "venue_res" in row),
+                "venue time without venue_ns")
     if "sent_ns" in row:
         _big(row["sent_ns"])
-    require(present <= set(VENUE), "venue time keys")
+
+
+_VENUE = frozenset(VENUE)
+_REQUIRED = {fields: frozenset(fields.split()) for fields in (TOP, TRADE, LADDER, DIFF)}
 
 
 def _closed(row, fields):
-    required = set(fields.split())
-    require(type(row) is dict and set(row) - set(VENUE) == required and required <= set(row), "closed schema")
+    require(type(row) is dict and row.keys() - _VENUE == _REQUIRED[fields], "closed schema")
 
 
 class _Order:
