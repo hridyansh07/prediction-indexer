@@ -34,7 +34,7 @@ from replay.economic_fills import Fill  # noqa: F401  (re-exported for strategie
 from replay.economic_intervals import CutClock, EpisodeMath
 from replay.economic_sdk import bounds
 from replay.economic_sdk.entities import resolve
-from replay.economic_sdk.entity_tables import preflight, table_chunks, write_table
+from replay.economic_sdk.entity_tables import admitted, table_chunks, write_table
 from replay.economic_sdk.framing import commit_frame
 from replay.economic_sdk.fills import (FILL_LIVE, KILL_PRICE, check_experiment, check_spec,
                                        END_BOOK_LINE, end_books,
@@ -171,7 +171,7 @@ class Runtime:
             names = tuple(group + name for group, files in self.groups.items()
                           for name in files if name.endswith(".ndjson"))
         self.plans = {(p["instrument"], p["orientation"]): plain(p) for p in self.snapshot["plans"]}
-        self.entity_table_bytes = preflight(strategy, self.snapshot, self.plans)
+        self.entity_table_bytes = admitted(strategy, self.snapshot, self.plans)
         self.writers = {}
         for name in names:
             path = self.root / name
@@ -215,7 +215,8 @@ class Runtime:
         # Time-shift history: one ring per (book, shift) over every scope, so a
         # control entering a later scope still sees exact shifted history.
         self.shifts = {}
-        for index in range(len(self.snapshot["scopes"])):
+        shifted = any(control.kind == "time_shift" for control in experiment.controls)
+        for index in range(len(self.snapshot["scopes"])) if shifted else ():
             for entity in resolve(strategy, self.snapshot, index, self.plans).values():
                 if entity.shift is not None:
                     key = entity.legs[entity.shift[0]]

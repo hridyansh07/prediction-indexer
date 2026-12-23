@@ -15,6 +15,9 @@ from replay.streams.protocol import require
 from replay.supervisor import fsync_directory
 
 
+_ADMITTED = {}   # (strategy class, experiment, snapshot) -> bytes per table, until the run takes it
+
+
 def entity_rows(entities, group):
     return [{"hash": e.id, "descriptor": e.descriptor}
             for e in sorted(entities.values(), key=lambda e: e.order) if group_of(e) == group]
@@ -56,6 +59,29 @@ def preflight(strategy, snapshot=None, plans=None):
                 f"entity metadata preflight: {name} requires {size} bytes; limit {bounds.MAX_ENTITY_TABLE}")
         result[name] = size
     return result
+
+
+def _question(strategy):
+    return type(strategy), strategy.experiment.experiment_sha256, strategy.snapshot_sha256
+
+
+def admit(strategy):
+    """``preflight`` for a run that may follow in this process and would ask the same again.
+
+    The byte counts are a pure function of the pinned class, experiment and snapshot.
+    Only the counts are kept, never a table.
+    """
+    sizes = preflight(strategy)
+    if sizes:
+        if len(_ADMITTED) >= 64:
+            _ADMITTED.clear()
+        _ADMITTED[_question(strategy)] = sizes
+
+
+def admitted(strategy, snapshot, plans):
+    """The bytes per table from ``admit``, handed out once; otherwise a fresh ``preflight``."""
+    sizes = _ADMITTED.pop(_question(strategy), None)
+    return preflight(strategy, snapshot, plans) if sizes is None else sizes
 
 
 def write_table(root, name, chunks, *, expected_size=None):

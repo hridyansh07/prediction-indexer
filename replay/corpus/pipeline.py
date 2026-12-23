@@ -80,7 +80,7 @@ def preflight_groups(groups, resolve):
             runnable.append(group)
             continue
         try:
-            entity_tables.preflight(strategy_class(resolve(group["config"])))
+            entity_tables.admit(strategy_class(resolve(group["config"])))
         except Exception as error:
             excluded.append({"group": group["name"], "reason": f"{type(error).__name__}: {error}"[:500]})
         else:

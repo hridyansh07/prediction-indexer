@@ -1,9 +1,10 @@
 import copy
+import random
 import unittest
 from itertools import combinations
 
 from analysis.claims import claim_id
-from replay.economic_sdk.outcomes import outcome_scope
+from replay.economic_sdk.outcomes import Leg, OutcomeScope, Space, outcome_scope
 from replay.preparation import build_snapshot
 from replay.tests.test_preparation import config, detail
 from replay.tests.test_preparation_outcomes import document
@@ -61,6 +62,34 @@ class OutcomeSDKTests(unittest.TestCase):
         self.assertEqual(view.complete_sets(books, limit=4), expected)
         with self.assertRaisesRegex(ValueError, "limit"):
             view.complete_sets(books, limit=3)
+
+    def test_complete_sets_equal_brute_force_on_random_spaces(self):
+        rng, sizes = random.Random(7), set()
+        for case in range(300):
+            keys = tuple(f"k{i}" for i in range(rng.randint(1, 9)))
+            view = OutcomeScope.__new__(OutcomeScope)
+            view.spaces = {"full": Space("full", "x", "EXHAUSTIVE", None, keys),
+                           "open": Space("open", "x", "PARTIAL", None, keys)}
+            view._legs = {}
+            for i in range(rng.randint(0, 11)):
+                chosen = rng.sample(keys, rng.randint(1, len(keys)))
+                # A claim may name an outcome its space lacks; such a leg covers nothing.
+                chosen += ["stray"] if rng.random() < 0.1 else []
+                book = (f"v:{i}", rng.choice(("outcome", "complement")))
+                view._legs[book] = Leg(book, "m", "open" if rng.random() < 0.1 else "full", "c", False, frozenset(chosen))
+            books, legs = list(view._legs), rng.randint(1, 5)
+            expected = sorted(tuple(sorted(chosen)) for n in range(1, legs + 1) for chosen in combinations(books, n)
+                              if all(view._legs[b].shape_id == "full" for b in chosen)
+                              and sum(len(view._legs[b].keys) for b in chosen) == len(keys)
+                              and set().union(*(view._legs[b].keys for b in chosen)) == set(keys))
+            with self.subTest(case=case):
+                self.assertEqual(view.complete_sets(books, max_legs=legs), expected)
+                self.assertEqual(view.complete_sets(books[::-1], max_legs=legs), expected)   # and from the cache
+                if expected:
+                    with self.assertRaisesRegex(ValueError, "limit"):
+                        view.complete_sets(books, max_legs=legs, limit=len(expected) - 1)
+            sizes.update(map(len, expected))
+        self.assertLessEqual({1, 2, 3, 4}, sizes)
 
     def test_map_claim_implications_and_complete_sets(self):
         doc, d = document(), detail()
