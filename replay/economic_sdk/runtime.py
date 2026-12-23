@@ -55,6 +55,8 @@ _SOURCE_SIDES = {"best": frozenset(("bid", "ask")), "crossed": frozenset(("bid",
                  "kalshi_complement_ask": frozenset(("bid",)),
                  "kalshi_complement_bid": frozenset(("ask",))}
 _FILL, _TRANSFORM, _BEST, _CROSSED = 0, 1, 2, 3
+# The native side each projected input is derived from.
+_SOURCE = {"kalshi_complement_ask": "bid", "kalshi_complement_bid": "ask"}
 
 
 def episode_id(scope, entity, kind, start):
@@ -227,9 +229,11 @@ class Runtime:
         self.index = {}
         self.reverse = {}
         self.shift_reverse = {}
-        self.memo = {}
+        self.memo = {}      # entity -> (context-free observation, charge), valid until an input changes
         self.reads = {}
         self.plans_of = {}
+        self.slots = {}     # book -> ((kind, name, size, entities reading it), ...)
+        self.live = {}      # book -> entities a mere touch of the book concerns (see _select)
         self.current = {}
         self._plain_costs = {}
         self.open_measurements = {}
@@ -309,85 +313,102 @@ class Runtime:
             elif self.staged_time is None:
                 entered = self._advance(time)
             else:
-                entered = set()
+                entered = ()
             changed = touched_sides(cut)
             affected = set(entered)
             if raw < self.clock.start:
                 affected.update(self.entities)
+            moves = []
             for key, sides in changed.items():
                 builder = self.builders.get(key)
                 if builder is not None:
-                    self._set_view(key, builder.build(cut.books[key], time, self.views.get(key), sides))
+                    old = self.views.get(key)
+                    new = builder.build(cut.books[key], time, old, sides)
+                    self._set_view(key, new)
+                    moves.append((key, sides, old, new))
                     if key in self.rings:
                         self.staged_books.add(key)
             if self.profile is not None:
                 self.profile.cut(cut, raw, time, changed)
-            skew_only = set()
-            # Only this cut's fully installed views. Nothing escapes to a
-            # subsequent cut (even at the same time), scope, release or timer.
-            # Only already-reserved memos enter this pointer-only scratch map;
-            # ENTITY/fingerprint container slack covers its temporary storage.
-            inputs = {}
-            for key, sides in changed.items():
-                self._select(key, sides, time, affected, skew_only, inputs)
+            dirty, skew_only = set(), set()
+            for key, sides, old, new in moves:
+                self._changed_inputs(key, old, new, dirty)
+            affected |= dirty
+            for key, sides, old, new in moves:
+                self._select(key, sides, affected, skew_only)
             # A changed time-shift book must reach its ring at this exact time,
             # even when no entity is staged now.
-            if affected or self.staged_books or self.probes is not None:
-                self._stage(time, affected, inputs)
-            inputs.clear()
+            if self.staged_books or self.probes is not None:
+                self._begin_stage(time)
+            if affected:
+                self._stage(time, affected, dirty)
             # Resolve every economic dependency first: another changed leg in
             # this cut may require evaluation rather than a skew-only refresh.
-            for entity_id in sorted(skew_only - affected):
-                self._stage_skew(entity_id, time)
+            if skew_only:
+                for entity_id in sorted(skew_only - affected):
+                    self._stage_skew(entity_id, time)
         except Exception:
             self.poisoned = True
             raise
 
-    def _select(self, key, sides, time, affected, skew_only, inputs):
-        """Add the entities a change to ``key`` can change to ``affected``.
+    def _changed_inputs(self, key, old, new, dirty):
+        """Add to ``dirty`` every entity with a declared input on ``key`` that changed.
 
-        An entity whose current observation is context-free and whose declared
-        inputs on ``key`` were not touched would re-derive the same observation.
-        In layout 2 its observation is reused, while positive episodes still
-        track live skew. In layout 1 skew is a measurement dimension, so the
-        entity is staged when its skew bucket moves.
+        Views intern equal objects, so an unchanged input is the same object. An
+        entity is evaluated in the very cut that changes one of its inputs, so a
+        context-free observation outside ``dirty`` is still exact.
         """
-        reads, staged, current = self.reads, self.staged, self.current
-        fill_state = self.fill_state if self.fill is not None else None
-        for entity_id in self.reverse.get(key, ()):
+        slots = self.slots.get(key)
+        if slots is None:
+            return
+        if old is None or old.validity != "usable" or new.validity != "usable":
+            for _, _, _, readers in slots:
+                dirty.update(readers)
+            return
+        if new.fills is old.fills:
+            return  # BookView.moved: only the last-change time differs
+        for kind, name, size, readers in slots:
+            if kind == _FILL:
+                same = new.fills[name][size] is old.fills[name][size]
+            elif kind == _TRANSFORM:
+                # A projection is a pure function of its native fill.
+                same = new.fills[name][size] is old.fills[name][size]
+            elif kind == _CROSSED:
+                same = new.crossed is old.crossed
+            else:
+                same = new.best_bid is old.best_bid and new.best_ask is old.best_ask
+            if not same:
+                dirty.update(readers)
+
+    def _select(self, key, sides, affected, skew_only):
+        """Add the entities that a touch of ``key`` concerns although no input changed.
+
+        ``live`` holds those whose latest observation is not context-free or has
+        predicates, those without declared inputs, and the trigger-positive ones.
+        In layout 2 an unchanged observation is reused, while positive episodes
+        still track live skew. In layout 1 skew is a measurement dimension, so
+        the entity is staged when its skew bucket moves.
+        """
+        if self.legacy:
+            self._select_legacy(key, sides, affected)
+            return
+        staged, current, fill_state = self.staged, self.current, self.fill_state
+        for entity_id in self.live.get(key, ()):
             if entity_id in affected:
                 continue
-            if fill_state is not None and entity_id in fill_state:
+            if entity_id in fill_state:
                 # A live fill checks its kill prices, and a trigger-positive
                 # entity without one retries, on every committed leg update.
                 affected.add(entity_id)
                 continue
             value = staged.get(entity_id)
             value = value[0] if value is not None else current.get(entity_id)
-            read = reads.get((entity_id, key))
-            if value is None or not value[0].context_free or read is None:
+            if value is None or not value[0].context_free or (entity_id, key) not in self.reads:
                 affected.add(entity_id)
-            elif sides is None or not read.isdisjoint(sides):
-                # A touched input: unchanged when every object it reads is identical.
-                memo = self.memo.get(entity_id)
-                if self.legacy or memo is None or memo[1] is not value[0]:
-                    affected.add(entity_id)
-                else:
-                    selected = inputs.get(entity_id)
-                    if selected is None:
-                        views = self._views(self.entities[entity_id], time)
-                        selected = (views, self._input_fingerprint(entity_id, time, views))
-                        inputs[entity_id] = selected
-                    if not _same(memo[0], selected[1]):
-                        affected.add(entity_id)
-            elif self.legacy and value[0].status == EVALUATED:
-                entity = self.entities[entity_id]
-                if self._skew(entity, value[0].skew_legs)[1] != value[1]:
-                    affected.add(entity_id)
-            if not self.legacy and entity_id not in affected and value[0].predicates:
+            elif value[0].predicates:
                 skew_only.add(entity_id)
 
-        if self.legacy or not self.experiment.controls_episodes:
+        if not self.experiment.controls_episodes:
             return
         # Shifted inputs change only at their timer, but their *live* books
         # also define skew. Reuse the observation until the timer fires.
@@ -399,6 +420,34 @@ class Runtime:
                 value = value[0] if value is not None else current.get(entity_id)
                 if value is not None and value[0].predicates:
                     skew_only.add(entity_id)
+
+    def _select_legacy(self, key, sides, affected):
+        for entity_id in self.reverse.get(key, ()):
+            if entity_id in affected:
+                continue
+            value = self.staged.get(entity_id)
+            value = value[0] if value is not None else self.current.get(entity_id)
+            read = self.reads.get((entity_id, key))
+            if value is None or not value[0].context_free or read is None:
+                affected.add(entity_id)
+            elif sides is None or not read.isdisjoint(sides):
+                affected.add(entity_id)
+            elif value[0].status == EVALUATED:
+                entity = self.entities[entity_id]
+                if self._skew(entity, value[0].skew_legs)[1] != value[1]:
+                    affected.add(entity_id)
+
+    def _track(self, entity_id, observation):
+        """Keep ``live`` membership in step with an entity's latest observation."""
+        needed = (not observation.context_free or bool(observation.predicates)
+                  or entity_id in self.fill_state or entity_id not in self.plans_of)
+        if needed != (entity_id in self.tracked):
+            (self.tracked.add if needed else self.tracked.discard)(entity_id)
+            entity = self.entities[entity_id]
+            for position, key in enumerate(entity.legs):
+                if entity.shift is None or entity.shift[0] != position:
+                    group = self.live.setdefault(key, set())
+                    (group.add if needed else group.discard)(entity_id)
 
     def _stage_skew(self, entity_id, time):
         entity = self.entities[entity_id]
@@ -497,13 +546,17 @@ class Runtime:
 
     # -- scopes ---------------------------------------------------------------
     def _scope(self, index):
+        self.next_boundary = (int(self.clock.scopes[index]["end_ns"])
+                              if index + 1 < len(self.clock.scopes) else 2**64)
         entities = resolve(self.strategy, self.snapshot, index, self.plans)
         cost = sum(bounds.ENTITY + bounds.json_cost(e.descriptor) for e in entities.values())
         self.budget.replace(self.entities_cost, cost)
         self.entities_cost = cost
         self.entities = entities
-        self.budget.release(sum(memo[2] for memo in self.memo.values()))
+        self.budget.release(sum(memo[1] for memo in self.memo.values()))
         self.memo = {}
+        self.slots, self.live, self.tracked = {}, {}, set()
+        slots = {}
         self.current = {}
         self.reads = {}
         self.plans_of = {}
@@ -548,6 +601,11 @@ class Runtime:
                     self.shift_reverse.setdefault((key, entity.shift[1]), set()).add(entity.id)
                 else:
                     self.reverse.setdefault(key, set()).add(entity.id)
+                    for slot in self.plans_of[entity.id][position] if inputs is not None else ():
+                        slots.setdefault(key, {}).setdefault(slot, set()).add(entity.id)
+        self.slots = {key: tuple((kind, _SOURCE[name] if kind == _TRANSFORM else name, size, tuple(readers))
+                                 for (kind, name, size), readers in table.items())
+                      for key, table in slots.items()}
         require(all(key in self.builders for key in self.reverse), "unrequired basket book")
         if self.fill is not None:
             specs, cost = {}, 0
@@ -589,6 +647,12 @@ class Runtime:
 
     def _advance(self, time):
         """Scope boundaries, game releases, then timers, before same-time books."""
+        if (time < self.next_boundary and self.game is None
+                and not (self.timers and self.timers[0][0] <= time)):
+            if self.probes is not None:
+                self.probes.before(time)
+            self.clock.time = time
+            return ()
         entered = set()
         while True:
             boundary = (int(self.clock.scopes[self.clock.scope]["end_ns"])
@@ -626,14 +690,13 @@ class Runtime:
                 # A threshold must evaluate even if a strategy cached its prior
                 # state-only observation. Timers are explicitly declared inputs.
                 for entity_id in self.game_entities:
-                    memo = self.memo.pop(entity_id, None)
-                    if memo is not None:
-                        self.budget.release(memo[2])
+                    self._forget(entity_id)
             while self.timers and self.timers[0][0] == at:
                 _, key, shift = heapq.heappop(self.timers)
                 affected.update(self.shift_reverse.get((key, shift), ()))
             if affected:
-                self._stage(at, affected)
+                # Shifted legs and the game view are inputs no book change reports.
+                self._stage(at, affected, affected)
             if at < time:
                 # A quiet interval starts with the last observed prices, before
                 # the already-decoded future cut refreshes projections.
@@ -648,6 +711,11 @@ class Runtime:
         self.clock.time = time
         return entered
 
+    def _forget(self, entity_id):
+        memo = self.memo.pop(entity_id, None)
+        if memo is not None:
+            self.budget.release(memo[1])
+
     # -- evaluation and staging ---------------------------------------------------
     def _input_fingerprint(self, entity_id, time, views=None):
         parts = _fingerprint(self._views(self.entities[entity_id], time) if views is None else views,
@@ -656,33 +724,24 @@ class Runtime:
             parts.append(self.game.view.revision)
         return parts
 
-    def _evaluate(self, entity_id, inputs=None):
+    def _evaluate(self, entity_id, time, dirty=()):
         entity = self.entities[entity_id]
         if entity.admission is not None:
             return (Observation(entity.admission, entity.admission_reasons,
                                 fields=self.experiment.unevaluated_fields), None)
-        selected = inputs.get(entity_id) if inputs is not None else None
-        views = selected[0] if selected is not None else self._views(entity, self.staged_time)
-        plan = self.plans_of.get(entity_id)
-        if plan is not None:
-            fingerprint = (selected[1] if selected is not None else
-                           self._input_fingerprint(entity_id, self.staged_time, views))
-            memo = self.memo.get(entity_id)
-            if memo is not None and _same(memo[0], fingerprint):
-                observation = memo[1]
-            else:
-                observation = self._fresh(entity, views)
-                old = memo[2] if memo is not None else 0
-                if observation.context_free:
-                    # The fingerprint may outlive its views, so its objects are charged.
-                    cost = bounds.fingerprint_cost(fingerprint) + self._observation_cost(observation)
-                    self.budget.replace(old, cost)
-                    self.memo[entity_id] = (fingerprint, observation, cost)
-                elif memo is not None:
-                    self.budget.release(old)
-                    del self.memo[entity_id]
+        memo = self.memo.get(entity_id)
+        if memo is not None and entity_id not in dirty:
+            observation = memo[0]
         else:
-            observation = self._fresh(entity, views)
+            observation = self._fresh(entity, self._views(entity, time), time)
+            if memo is not None and memo[0] is observation:
+                pass  # a shared constant result: nothing new is retained
+            elif observation.context_free and entity_id in self.plans_of:
+                cost = self._observation_cost(observation)
+                self.budget.replace(memo[1] if memo is not None else 0, cost)
+                self.memo[entity_id] = (observation, cost)
+            elif memo is not None:
+                self._forget(entity_id)
         if self.legacy:
             skew = self._skew(entity, observation.skew_legs)[1] if observation.status == EVALUATED else None
         else:
@@ -721,8 +780,8 @@ class Runtime:
             index += 1
         return spread, index
 
-    def _fresh(self, entity, views):
-        context = Context(self.staged_time, self.risk_sequence, self.scope,
+    def _fresh(self, entity, views, time):
+        context = Context(time, self.risk_sequence, self.scope,
                           self.experiment.experiment_sha256, self.game.view if self.game is not None else None)
         observation = self.strategy.evaluate(entity, views, context)
         require(type(observation) is Observation and observation.status in self.statuses,
@@ -751,10 +810,17 @@ class Runtime:
             cost = self._plain_costs[key] = bounds.observation_cost(observation)
         return cost
 
-    def _stage(self, time, entities, inputs=None):
-        self._begin_stage(time)
-        for entity in sorted(entities):
-            self._retain_staged(entity, self._evaluate(entity, inputs))
+    def _stage(self, time, entities, dirty=()):
+        staged, current, fill_state = self.staged, self.current, self.fill_state
+        for entity in sorted(entities) if len(entities) > 1 else entities:
+            value = self._evaluate(entity, time, dirty)
+            latest = staged.get(entity)
+            latest = latest[0] if latest is not None else current.get(entity)
+            if (latest is not None and latest[0] is value[0] and latest[1] == value[1]
+                    and not value[0].predicates and entity not in fill_state):
+                continue  # committing the same non-positive result again writes nothing
+            self._begin_stage(time)
+            self._retain_staged(entity, value)
 
     def _begin_stage(self, time):
         if self.staged_time is None:
@@ -762,6 +828,7 @@ class Runtime:
         require(self.staged_time == time, "staging time")
 
     def _retain_staged(self, entity, value, *, count_instantaneous=True):
+        self._track(entity, value[0])
         previous = self.staged.get(entity)
         cost = self._observation_cost(value[0])
         if previous is not None:
@@ -884,6 +951,7 @@ class Runtime:
         if state is None:
             del self.fill_state[entity_id]
             self.budget.release(current[3])
+            self._track(entity_id, self.current[entity_id][0])
         else:
             current[0], current[1], current[2] = time, state, epochs
 
