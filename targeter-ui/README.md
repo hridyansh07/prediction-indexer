@@ -63,9 +63,30 @@ their drawer closes.
 - `/targets` — compatibility redirect to `/`
 - `/history` — one grouped row per historically selected bundle
 - `/decisions` — latest complete run's candidate decision funnel
+- `/maker` — hedged maker study: decision, results, orders, hedging, risk and data, games
 
 Legacy Event Universe and operations paths redirect to the corresponding new
 routes.
+
+## Hedged maker report
+
+The `/maker` pages read a report written by
+[`replay.maker_report`](../replay/maker_report/README.md). They work on phones, follow
+the system theme with a switch, and keep every choice in the address. The report is
+loaded in pieces: a small index first, then what a page needs.
+
+```sh
+MAKER_REPORT_DIR=/path/to/report yarn workspace prediction-indexer-targeter-ui dev
+```
+
+The dev server serves that directory, read only, at `/maker-report`. `vite preview` does
+the same for a build made with `VITE_MAKER_REPORT_BASE_URL=/maker-report`. `MAKER_REPORT_DIR` has no `VITE_` prefix, so the browser never sees the
+path, and a production build never contains the data. The published site shows no link to
+these pages. To host a report somewhere, set `VITE_MAKER_REPORT_BASE_URL` at build time.
+That address and everything under it is then public to anyone who can reach it.
+
+The code is in [`src/client/maker`](src/client/maker) and is loaded only when one of its
+pages opens. It does not calculate results.
 
 ## Vercel
 

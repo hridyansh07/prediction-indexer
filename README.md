@@ -30,6 +30,7 @@ engine/              Rust: Replay domain, venue normalizers, derivatives, risk, 
 replay/              current strategy runtime, SDKs, bench and corpus
   strategies/        per-strategy code, readers, configs and docs
   corpus/            resumable retired-bundle runs, receipts and deep audits
+  maker_report/      hedged maker results as static JSON for the web UI
 analysis/            outcome spaces, masks and claims shared by targeter, universe, replay
 targeter-ui/         web UI for the Universe and Replay
 configs/             Targeter strategy, replay runner, bench and strategy examples
