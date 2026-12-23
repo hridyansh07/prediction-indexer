@@ -14,6 +14,7 @@ class CutClock:
         self.time = self.start
         self.scope = 0
         self.window = None
+        self._window_ns = None  # the same window's integer bounds
 
     def observe(self, cut):
         # The cut body is callback-owned.  Inspect it in place and retain only the
@@ -28,12 +29,19 @@ class CutClock:
             else:
                 require(origin["start_ns"] == self.window[1], "window partition")
             self.window = (origin["start_ns"], origin["end_ns"], origin["pin"])
+            self._window_ns = int(origin["start_ns"]), int(origin["end_ns"])
         else:
-            require(self.window is not None and origin["pin"] == self.window[2], "group window")
-            require(int(self.window[0]) <= raw < int(self.window[1]), "group range")
-            require(raw >= self.start or self.lower_bound == "expand_to_window_start", "group before requested start")
-        effective = max(raw, self.start)
-        require(self.time <= effective < self.end, "economic time order")
+            window = self.window
+            if window is None or origin["pin"] != window[2]:
+                require(False, "group window")
+            first, last = self._window_ns
+            if not first <= raw < last:
+                require(False, "group range")
+            if raw < self.start and self.lower_bound != "expand_to_window_start":
+                require(False, "group before requested start")
+        effective = raw if raw > self.start else self.start
+        if not self.time <= effective < self.end:
+            require(False, "economic time order")
         # Observation, rather than scope advancement, owns chronology.  Some
         # cuts neither cross a scope nor change a book.
         self.time = effective

@@ -44,6 +44,18 @@ class BookView:
         self.crossed = (best_bid is not None and best_ask is not None
                         and best_bid[0] > best_ask[0])
 
+    def moved(self, last_change):
+        """This view after a book update that changed nothing it holds."""
+        view = object.__new__(BookView)
+        view.validity, view.reason, view.last_change = self.validity, self.reason, last_change
+        view.bid_present, view.ask_present = self.bid_present, self.ask_present
+        view.best_bid, view.best_ask = self.best_bid, self.best_ask
+        view.fills, view.transformed, view.levels = self.fills, self.transformed, self.levels
+        view.ladders, view.best_changes = self.ladders, self.best_changes
+        view.projection_unit, view.pair_counts = self.projection_unit, self.pair_counts
+        view.crossed = self.crossed
+        return view
+
     def present(self, side):
         return self.bid_present if side == "bid" else self.ask_present
 
@@ -62,6 +74,12 @@ def read_side(book, side, sizes_atoms):
     deep books, so the side is read in full exactly once.
     """
     levels = book.levels(side)
+    return levels, walk(levels, sizes_atoms)
+
+
+def read_reach(book, side, sizes_atoms):
+    """``read_side`` when nothing past the largest walk is kept: same fills, best and presence."""
+    levels = book.reach(side, sizes_atoms[-1])
     return levels, walk(levels, sizes_atoms)
 
 
@@ -121,6 +139,12 @@ class ViewBuilder:
         """
         reuse = (prior is not None and sides is not None and book.validity == "usable"
                  and prior.validity == "usable")
+        if reuse and not self.ladders:
+            for side in self.sides:
+                if side in sides and not beyond(prior.fills[side], side, sides[side]):
+                    break
+            else:
+                return prior.moved(last_change)
         fills, presence, best, levels = {}, {}, {}, 0
         pair_counts = [0, 0]
         retained = {} if self.ladders else _NO_LADDERS
@@ -137,7 +161,9 @@ class ViewBuilder:
                     retained[side] = old if old == side_levels else side_levels
                 pair_counts[side == "ask"] = prior.pair_counts[side == "ask"]
             else:
-                side_levels, side_fills = read_side(book, side, self.sizes_atoms)
+                side_levels, side_fills = (
+                    read_side if side in self.ladder_sides or not hasattr(book, "reach")
+                    else read_reach)(book, side, self.sizes_atoms)
                 if side in self.ladder_sides:
                     old = prior.ladders.get(side) if prior is not None else None
                     # Keep the prior object for an equal ladder (identity checks downstream).
@@ -230,13 +256,19 @@ def touched_sides(cut):
     """
     result = {}
     for transition in cut.body["book_transitions"]:
-        key = (transition["key"]["instrument"], transition["key"]["orientation"])
+        key = transition["key"]
+        key = (key["instrument"], key["orientation"])
         decision = transition["decision"]
         if decision["kind"] != "operations" or result.get(key, ()) is None:
             result[key] = None
             continue
+        operations = decision["operations"]
+        if len(operations) == 1 and key not in result:
+            operation = operations[0]
+            result[key] = {operation["side"]: int(operation["price"]["atoms"])}
+            continue
         sides = result.setdefault(key, {})
-        for operation in decision["operations"]:
+        for operation in operations:
             side, price = operation["side"], int(operation["price"]["atoms"])
             prior = sides.get(side)
             if prior is None or (price > prior if side == "bid" else price < prior):

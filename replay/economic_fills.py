@@ -14,6 +14,19 @@ class Fill:
     consumed: tuple[tuple[int, int], ...]
 
 
+_CHECKED_SIZES: dict[int, tuple[int, ...]] = {}  # id -> the very tuple, kept alive
+
+
+def _check_sizes(sizes_atoms):
+    if not sizes_atoms or any(type(size) is not int or size <= 0 for size in sizes_atoms):
+        raise ValueError("positive integer sizes required")
+    if sizes_atoms != tuple(sorted(set(sizes_atoms))):
+        raise ValueError("sizes must be sorted and unique")
+    if len(_CHECKED_SIZES) >= 4096:
+        _CHECKED_SIZES.clear()
+    _CHECKED_SIZES[id(sizes_atoms)] = sizes_atoms
+
+
 def walk(
     levels: tuple[tuple[int, int], ...], sizes_atoms: tuple[int, ...]
 ) -> tuple[Fill, ...]:
@@ -24,10 +37,8 @@ def walk(
     """
     if type(levels) is not tuple or type(sizes_atoms) is not tuple:
         raise TypeError("levels and sizes must be tuples")
-    if not sizes_atoms or any(type(size) is not int or size <= 0 for size in sizes_atoms):
-        raise ValueError("positive integer sizes required")
-    if sizes_atoms != tuple(sorted(set(sizes_atoms))):
-        raise ValueError("sizes must be sorted and unique")
+    if _CHECKED_SIZES.get(id(sizes_atoms)) is not sizes_atoms:
+        _check_sizes(sizes_atoms)
 
     # Only levels the walk touches can affect a fill, so only those are
     # validated; deep books are not scanned past the largest size.
@@ -45,15 +56,17 @@ def walk(
         return value
 
     results: list[Fill] = []
-    level_index = 0
+    level_index, count = 0, len(levels)
     remaining = level(0)[1] if levels else 0
     filled = cost = 0
     taken: list[tuple[int, int]] = []
     consumed: list[tuple[int, int]] = []
     for target in sizes_atoms:
-        while filled < target and level_index < len(levels):
+        while filled < target and level_index < count:
             price, displayed = levels[level_index]  # validated on entry
-            amount = min(remaining, target - filled)
+            amount = target - filled
+            if remaining < amount:
+                amount = remaining
             if remaining == displayed:
                 taken.append((price, amount))
                 consumed.append((price, displayed))
@@ -65,17 +78,9 @@ def walk(
             remaining -= amount
             if remaining == 0:
                 level_index += 1
-                if level_index < len(levels):
+                if level_index < count:
                     remaining = level(level_index)[1]
-        results.append(
-            Fill(
-                filled_atoms=min(filled, target),
-                cost=cost,
-                depth_limited=filled < target,
-                taken=tuple(taken),
-                consumed=tuple(consumed),
-            )
-        )
+        results.append(Fill(filled, cost, filled < target, tuple(taken), tuple(consumed)))
     return tuple(results)
 
 

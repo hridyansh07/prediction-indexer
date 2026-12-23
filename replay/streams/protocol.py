@@ -371,6 +371,21 @@ class Book:
             prices = (heapq.nlargest if s == 0 else heapq.nsmallest)(n, occupied)
         return tuple((p, quantities[p]) for p in prices)
 
+    def reach(self, side, atoms):
+        """The best-first levels a walk of ``atoms`` can touch: ``levels(side)`` cut
+        after the level that completes ``atoms``, or all of it when it never does."""
+        if self.validity != "usable":
+            return ()
+        s = SIDES[side]
+        quantities, result = self._quantities[s], []
+        for price in sorted(self._occupied[s], reverse=s == 0):
+            quantity = quantities[price]
+            result.append((price, quantity))
+            atoms -= quantity
+            if atoms <= 0:
+                break
+        return tuple(result)
+
     def _top(self, s):
         best = self._best[s]
         if self.validity != "usable" or best is None:
