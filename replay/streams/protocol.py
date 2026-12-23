@@ -381,7 +381,12 @@ class Book:
         if self.validity != "usable":
             return ()
         s = SIDES[side]
-        quantities, result = self._quantities[s], []
+        best, quantities = self._best[s], self._quantities[s]
+        if best is None:
+            return ()
+        if quantities[best] >= atoms:
+            return ((best, quantities[best]),)
+        result = []
         for price in sorted(self._occupied[s], reverse=s == 0):
             quantity = quantities[price]
             result.append((price, quantity))
@@ -441,9 +446,10 @@ class Book:
                 require(0 <= p <= limit, "price outside plan scale")
                 quantities[p] = int(quantity)
                 occupied.add(p)
-            # Publisher ladders are ascending: best bid last, best ask first.
+            # Publisher ladders are ascending; ``reach`` trusts the best price, so
+            # take it from the prices themselves and not from their order.
             if ladder:
-                self._best[s] = int(ladder[-1 if s == 0 else 0][0])
+                self._best[s] = max(occupied) if s == 0 else min(occupied)
 
     def _operations(self, operations):
         limit, dense, best = self._limit, self._dense, self._best

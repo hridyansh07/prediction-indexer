@@ -43,7 +43,7 @@ from replay.economic_sdk.output import Layout, aggregate_files, group_of, row_co
 from replay.economic_sdk.storage import configured_storage
 from replay.economic_sdk.types import CONTROL, EVALUATED, REAL, BookRequirement, Context, GameRequirement, Observation
 from replay.economic_sdk.game import ANCHORS, Timeline, binding as game_binding, episode_game, game_policy
-from replay.economic_sdk.views import LadderMirror, ViewBuilder, quote_ages, touched_sides, unavailable_view
+from replay.economic_sdk.views import _NO_LADDERS, LadderMirror, ViewBuilder, quote_ages, touched_sides, unavailable_view
 from replay.fees.lazy import assessment_json
 from replay.preparation import digest, encoded
 from replay.strategy_sdk import LineWriter, plain
@@ -223,6 +223,7 @@ class Runtime:
         self.rings = {key: _Ring() for key in self.shifts}
         self.timers = []
 
+        self.plain = False  # set at the initial cut; see _cut
         self.scope = 0
         self.sequence = -1
         self.risk_sequence = 0
@@ -275,10 +276,16 @@ class Runtime:
     # -- callback ---------------------------------------------------------
     def __call__(self, cut):
         try:
-            require(not self.poisoned and not self.terminal, "closed economic strategy")
-            require(cut.sequence == self.sequence + 1, "economic sequence")
-            self.sequence = cut.sequence
+            if self.poisoned or self.terminal:
+                require(False, "closed economic strategy")
+            sequence = cut.sequence
+            if sequence != self.sequence + 1:
+                require(False, "economic sequence")
+            self.sequence = sequence
             self.risk_sequence = cut.risk_sequence
+            if cut.kind == "cut" and self.plain:
+                self._cut(cut)
+                return
             if cut.kind == "initial":
                 require(cut.sequence == 0)
                 from replay.economic_sdk.retention import check
@@ -299,6 +306,10 @@ class Runtime:
                     while self.game_timers and self.game_timers[0] <= start:
                         heapq.heappop(self.game_timers)
                 self._stage(start, set(self.entities))
+                require(self.strategy.bound, "missing initial")
+                # Nothing but the runtime itself needs to see every cut.
+                self.plain = (not self.legacy and self.profile is None and self.probes is None and self.game is None
+                              and not self.rings)
                 return
             require(self.strategy.bound, "missing initial")
             if cut.kind == "terminal":
@@ -313,58 +324,105 @@ class Runtime:
                 self.terminal = True
                 return
             require(cut.kind == "cut")
-            raw, time = self.clock.observe(cut)
-            if self.staged_time is not None and time > self.staged_time:
-                self._flush_stage()
-                entered = self._advance(time)
-            elif self.staged_time is None:
-                entered = self._advance(time)
-            else:
-                entered = ()
-            changed = touched_sides(cut)
-            affected = set(entered)
-            if raw < self.clock.start:
-                affected.update(self.entities)
-            moves = []
-            operations = {}
-            if self.mirrors:
-                for transition in cut.body["book_transitions"]:
-                    key = transition["key"]
-                    operations.setdefault((key["instrument"], key["orientation"]), []).append(
-                        transition["decision"].get("operations"))
-            for key, sides in changed.items():
-                builder = self.builders.get(key)
-                if builder is not None:
-                    old = self.views.get(key)
-                    new = builder.build(cut.books[key], time, old, sides)
-                    self._set_view(key, new, old)
-                    if key in self.mirrors:
-                        self._mirror(key, cut.books[key], None if sides is None else operations[key])
-                    moves.append((key, sides, old, new))
-                    if key in self.rings:
-                        self.staged_books.add(key)
-            if self.profile is not None:
-                self.profile.cut(cut, raw, time, changed)
-            dirty, skew_only = set(), set()
-            for key, sides, old, new in moves:
-                self._changed_inputs(key, old, new, dirty)
-            affected |= dirty
-            for key, sides, old, new in moves:
-                self._select(key, sides, affected, skew_only)
-            # A changed time-shift book must reach its ring at this exact time,
-            # even when no entity is staged now.
-            if self.staged_books or self.probes is not None:
-                self._begin_stage(time)
-            if affected:
-                self._stage(time, affected, dirty)
-            # Resolve every economic dependency first: another changed leg in
-            # this cut may require evaluation rather than a skew-only refresh.
-            if skew_only:
-                for entity_id in sorted(skew_only - affected):
-                    self._stage_skew(entity_id, time)
+            self._cut(cut)
         except Exception:
             self.poisoned = True
             raise
+
+    def _cut(self, cut):
+        raw, time = self.clock.observe(cut)
+        staged_time = self.staged_time
+        if staged_time is not None and time > staged_time:
+            self._flush_stage()
+            staged_time = None
+        entered = self._advance(time) if staged_time is None else ()
+        if self.plain and not entered and raw >= self.clock.start:
+            transitions = cut.body["book_transitions"]
+            if not transitions or self._quiet(transitions, cut.books, time):
+                return
+        changed = touched_sides(cut)
+        affected = set(entered)
+        if raw < self.clock.start:
+            affected.update(self.entities)
+        moves = []
+        operations = {}
+        if self.mirrors:
+            for transition in cut.body["book_transitions"]:
+                key = transition["key"]
+                operations.setdefault((key["instrument"], key["orientation"]), []).append(
+                    transition["decision"].get("operations"))
+        for key, sides in changed.items():
+            builder = self.builders.get(key)
+            if builder is not None:
+                old = self.views.get(key)
+                new = builder.build(cut.books[key], time, old, sides)
+                self._set_view(key, new, old)
+                if key in self.mirrors:
+                    self._mirror(key, cut.books[key], None if sides is None else operations[key])
+                moves.append((key, sides, old, new))
+                if key in self.rings:
+                    self.staged_books.add(key)
+        if self.profile is not None:
+            self.profile.cut(cut, raw, time, changed)
+        dirty, skew_only = set(), set()
+        for key, sides, old, new in moves:
+            self._changed_inputs(key, old, new, dirty)
+        affected |= dirty
+        for key, sides, old, new in moves:
+            self._select(key, sides, affected, skew_only)
+        # A changed time-shift book must reach its ring at this exact time,
+        # even when no entity is staged now.
+        if self.staged_books or self.probes is not None:
+            self._begin_stage(time)
+        if affected:
+            self._stage(time, affected, dirty)
+        # Resolve every economic dependency first: another changed leg in
+        # this cut may require evaluation rather than a skew-only refresh.
+        if skew_only:
+            for entity_id in sorted(skew_only - affected):
+                self._stage_skew(entity_id, time)
+
+    def _quiet(self, transitions, books, time):
+        """Apply a cut that cannot change any declared input; ``False`` applies nothing.
+
+        Every operation lies beyond what each view's largest walk consumed
+        (``ViewBuilder.quiet``), so rebuilding would return the same fills and best
+        quotes. Only the last-change times move, the ladder mirrors follow, and
+        ``live`` entities (skew, retries, kill prices) are staged as usual.
+        """
+        views, touched = self.views, []
+        for transition in transitions:
+            key = transition["key"]
+            key = (key["instrument"], key["orientation"])
+            view = views.get(key)
+            if view is None:
+                continue  # planned, but no basket or fill reads it
+            decision = transition["decision"]
+            if decision["kind"] != "operations":
+                return False
+            below, above = self.builders[key].quiet
+            operations = decision["operations"]
+            for operation in operations:
+                price = int(operation["price"]["atoms"])
+                if price >= below if operation["side"] == "bid" else price <= above:
+                    return False
+            touched.append((key, view, operations))
+        live, concerned = self.live, False
+        for key, view, operations in touched:
+            view.last_change = time
+            if key in self.mirrors:
+                view.ladders = _NO_LADDERS
+                self._mirror(key, books[key], (operations,))
+            concerned = concerned or live.get(key)
+        if concerned:
+            affected, skew_only = set(), set()
+            for key, _, _ in touched:
+                self._select(key, None, affected, skew_only)
+            if affected:
+                self._stage(time, affected)
+            for entity_id in sorted(skew_only - affected):
+                self._stage_skew(entity_id, time)
+        return True
 
     def _changed_inputs(self, key, old, new, dirty):
         """Add to ``dirty`` every entity with a declared input on ``key`` that changed.

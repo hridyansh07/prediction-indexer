@@ -14,9 +14,15 @@ _NO_LADDERS = {}
 _NO_AGES = {}
 
 
-class BookView:
-    """Immutable detached state of one book; never references decoder objects.
+_ANY = 2**256
+_REBUILD = (-1, _ANY)  # no touched price can be proven irrelevant
 
+
+class BookView:
+    """Detached state of one book; never references decoder objects.
+
+    A view is immutable, except that the runtime moves ``last_change`` in place
+    while nothing else of the book changed and no ring or probe retains it.
     ``ladders`` holds, in fill mode only (spec §13), the full best-first ladder
     of each retained side or transform, from the read the view already made.
     """
@@ -108,6 +114,19 @@ def complement_ask(fill, unit):
                 tuple((unit - price, quantity) for price, quantity in fill.consumed))
 
 
+def quiet_range(fills):
+    """``ViewBuilder.quiet`` from the worst price the largest fill of each side consumed.
+
+    The same rule as ``beyond``; a side the requirement does not read is always quiet.
+    """
+    limits = [_ANY, -1]
+    for side, by_size in fills.items():
+        largest = by_size[next(reversed(by_size))] if by_size else None
+        known = largest is not None and not largest.depth_limited and largest.consumed
+        limits[side == "ask"] = largest.consumed[-1][0] if known else (_ANY if side == "ask" else -1)
+    return tuple(limits)
+
+
 class LadderMirror:
     """The retained ladder sides of one book as of the last processed cut.
 
@@ -168,13 +187,16 @@ class LadderMirror:
 class ViewBuilder:
     """Builds views for one book key from its static union requirement."""
 
-    __slots__ = ("sides", "sizes", "sizes_atoms", "transforms", "unit", "ladders",
+    __slots__ = ("quiet", "sides", "sizes", "sizes_atoms", "transforms", "unit", "ladders",
                  "ladder_sides", "ages", "detached")
 
     def __init__(self, requirement, plan, *, ages=False, detached=False):
         quantity_unit = 10 ** int(plan["quantity_scale"])
         self.sides = requirement.sides
         self.sizes = requirement.sizes_contracts
+        # ``(below, above)``: an operation on a bid strictly below ``below``, or on an
+        # ask strictly above ``above``, cannot change the last view built here.
+        self.quiet = _REBUILD
         self.sizes_atoms = tuple(size * quantity_unit for size in self.sizes)
         self.transforms = requirement.transforms
         self.unit = 10 ** int(plan["price_scale"])
@@ -200,11 +222,8 @@ class ViewBuilder:
         ladder_sides = () if self.detached else self.ladder_sides
         ladders = () if self.detached else self.ladders
         if reuse and not ladders:
-            for side in self.sides:
-                if side in sides and not beyond(prior.fills[side], side, sides[side]):
-                    break
-            else:
-                return prior.moved(last_change)
+            return self._rebuild(book, last_change, prior, sides)
+        self.quiet = _REBUILD
         fills, presence, best, levels = {}, {}, {}, 0
         pair_counts = [0, 0]
         retained = {} if ladders else _NO_LADDERS
@@ -270,10 +289,70 @@ class ViewBuilder:
                      and prior.ladders[source][:1] == retained[source][:1]
                      else last_change if book.validity != "not_initialized" else None)
             for source in ladders} if self.ages else _NO_AGES
-        return BookView(book.validity, plain(book.reason), last_change,
+        view = BookView(book.validity, plain(book.reason), last_change,
                         presence.get("bid", False), presence.get("ask", False),
                         best.get("bid"), best.get("ask"), fills, transformed, levels, retained,
                         best_changes, self.unit, tuple(pair_counts))
+        if book.validity == "usable" and not ladders:
+            self.quiet = quiet_range(fills)
+        return view
+
+    def _rebuild(self, book, last_change, prior, sides):
+        """``build`` for operations on a usable book without attached ladders.
+
+        Only the sides an operation could change are read again. When every fill
+        and best quote comes back equal the view is the prior one, moved in time.
+        """
+        view = prior.moved(last_change)
+        fills = None
+        for side in self.sides:
+            if side not in sides:
+                continue
+            before = prior.fills[side]
+            if beyond(before, side, sides[side]):
+                continue
+            levels, walked = (read_reach if hasattr(book, "reach") else read_side)(
+                book, side, self.sizes_atoms)
+            after, same = {}, True
+            for (size, old), new in zip(before.items(), walked):
+                if _same(old, new):
+                    after[size] = old  # keep the object: inputs compare by identity
+                else:
+                    after[size], same = new, False
+            bid = side == "bid"
+            best, old = levels[0] if levels else None, view.best_bid if bid else view.best_ask
+            if same and best == old:
+                continue
+            if fills is None:
+                fills = dict(prior.fills)
+            if not same:
+                fills[side] = after
+                count = sum([len(f.taken) + len(f.consumed) for f in after.values()])
+                view.pair_counts = (count, view.pair_counts[1]) if bid else (view.pair_counts[0], count)
+            if best != old:
+                if bid:
+                    view.best_bid, view.bid_present = best, best is not None
+                else:
+                    view.best_ask, view.ask_present = best, best is not None
+        if fills is None:
+            return view
+        view.fills = fills
+        bid, ask = view.best_bid, view.best_ask
+        view.crossed = bid is not None and ask is not None and bid[0] > ask[0]
+        self.quiet = quiet_range(fills)
+        levels = sum(view.pair_counts)
+        if self.transforms:
+            view.transformed = transformed = {}
+            if "kalshi_complement_ask" in self.transforms:
+                transformed["kalshi_complement_ask"] = self._project(
+                    fills["bid"], prior, "bid", "kalshi_complement_ask")
+                levels *= 2
+            if "kalshi_complement_bid" in self.transforms:
+                transformed["kalshi_complement_bid"] = self._project(
+                    fills["ask"], prior, "ask", "kalshi_complement_bid")
+                levels += view.pair_counts[1]
+        view.levels = levels
+        return view
 
     def _project(self, fills, prior, side, transform):
         previous = (prior.transformed.get(transform) if prior is not None
