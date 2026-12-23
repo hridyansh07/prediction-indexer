@@ -312,6 +312,20 @@ class HandCases(Case):
         self.check(s, exited=10, paired=0, exit_fees=12, net=-12)
         self.assertEqual(g.policy().risk.stopped, None)
 
+    def test_a_profitable_exit_takes_capital_in_use_below_zero(self):
+        g = self.game()
+        g.p[0].sell(SECOND, 10, 3900, 90)
+        g.k[0].book(SECOND + 50 * MS, {3000: 100, 100: 50}, {6500: 100})  # Both hedges miss.
+        g.p[0].book(SECOND + 60 * MS, {4400: 100, 100: 50}, {4600: 100})
+        g.quiet(3 * SECOND)
+        s = g.finish()  # The strict reader takes the output back.
+        # Bought at .40 and sold at .44; taker .05 x 10 x .44 x .56.
+        self.check(s, exited=10, exit_fees=12.32, net=27.68)
+        rows = [row for row in g.result.capital() if row[1:3] == ("N", "polymarket")]
+        # Nothing else is open, and the credited sale brought in more than the purchase took.
+        self.assertEqual(min(end for *_, end in rows), round(-27.68 * CENT))
+        self.assertEqual(s["peak_capital"][1], max(high for *_, high, _ in rows))
+
     def test_flatten_repeats_each_second_after_the_hard_age(self):
         g = self.game()
         g.p[0].sell(SECOND, 10, 3900, 90)

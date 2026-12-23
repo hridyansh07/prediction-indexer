@@ -653,7 +653,8 @@ def read_result(directory, *, expected_protocol=None, reconcile=None):
 
 
 def _capital(body):
-    return choice(body["venue"], " ".join(QUANTITY)), natural(body["high"]), natural(body["end"])
+    # Signed: a completed sale is credited in full, so it can bring in more than is still in use.
+    return choice(body["venue"], " ".join(QUANTITY)), signed(body["high"]), signed(body["end"])
 
 
 def capital_rows(directory, manifest):
