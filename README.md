@@ -105,7 +105,7 @@ the compression ratio and decode ceiling.
 |---|---|
 | System map | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | Agent working rules | [`AGENTS.md`](AGENTS.md) |
-| Splices, envelope | [`splices/README.md`](splices/README.md) |
+| Splices, envelope | [`splices/README.md`](splices/README.md), [`splices/txline/README.md`](splices/txline/README.md) |
 | Ingester, canonical windows | [`ingester/README.md`](ingester/README.md), [`ingester/FORMATS.md`](ingester/FORMATS.md) |
 | Codec | [`encoder/README.md`](encoder/README.md) |
 | Archive, receipts, reapers | [`archive/README.md`](archive/README.md), [`archive/FORMATS.md`](archive/FORMATS.md) |

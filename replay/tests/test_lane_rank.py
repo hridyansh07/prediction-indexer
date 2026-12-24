@@ -63,6 +63,8 @@ class LaneRankParityTests(unittest.TestCase):
                 "polymarket_rtds": 3,
                 "kalshi": 10,
                 "limitless": 20,
+                "txline_scores": 30,
+                "txline_odds": 31,
             },
         )
 

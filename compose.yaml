@@ -302,6 +302,59 @@ services:
     volumes:
       - *data-volume
 
+  # TxLINE's scores and odds streams, recorded by a Rust binary into two lanes.
+  #
+  # They go on a tape of their own, `txline/spool` and `txline/canonical`, with the
+  # finalizer below. TxLINE data may not be redistributed, so it must stay out of
+  # the archive that carries the venue tape; and an outage of this feed must not
+  # mark a venue window incomplete. No archiver or reaper reads this tape.
+  splice-txline:
+    <<: *ingester-service
+    image: ${IMAGE_REGISTRY:-}prediction-indexer-txline:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: docker/txline.Dockerfile
+    profiles:
+      - txline
+    environment:
+      TX_LINE_API_KEY: "${TX_LINE_API_KEY:-}"
+    command:
+      - /var/lib/prediction-indexer/txline/spool
+      - --fsync-interval-seconds
+      - "${FSYNC_INTERVAL_SECONDS:-0.25}"
+      - --segment-seconds
+      - "${SEGMENT_SECONDS:-1800}"
+      - --writer-queue-capacity
+      - "${WRITER_QUEUE_CAPACITY:-20000}"
+      - --sockets
+      - "${CAPTURE_SOCKETS:-2}"
+    volumes:
+      - *data-volume
+
+  # In the feed's own profile rather than `ops`, so the two always run together.
+  finalizer-txline:
+    <<: *ingester-service
+    profiles:
+      - txline
+    entrypoint: ["/usr/local/bin/indexer-finalize"]
+    command:
+      - /var/lib/prediction-indexer/txline/spool
+      - /var/lib/prediction-indexer/txline/canonical
+      - --expect-lane
+      - txline_scores
+      - --expect-lane
+      - txline_odds
+      - --window-seconds
+      - "${SEGMENT_SECONDS:-1800}"
+      - --finalization-deadline-seconds
+      - "${FINALIZATION_DEADLINE_SECONDS:-300}"
+      - --interval-seconds
+      - "${FINALIZER_INTERVAL_SECONDS:-60}"
+      - --report
+      - /var/lib/prediction-indexer/ops/last_txline_finalizer_sweep.json
+    volumes:
+      - *data-volume
+
   ingester:
     <<: *ingester-service
     command:

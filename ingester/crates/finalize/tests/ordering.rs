@@ -549,10 +549,10 @@ fn the_rank_table_is_not_the_expected_lane_set() {
     // §3: "The deployment manifest defines which lanes are expected; a disabled
     // Kalshi profile is not waited on." `compose.yaml` puts splice-kalshi,
     // splice-polymarket-sports and splice-polymarket-rtds behind opt-in
-    // profiles, so the default deployment runs three of these six. Reading this
+    // profiles, so the default deployment runs three of these. Reading this
     // table as the expectation would mark every default window incomplete with
-    // three phantom `lane_missing` entries.
-    assert_eq!(indexer_finalize::supported_lanes().len(), 6);
+    // a phantom `lane_missing` entry for every other lane.
+    assert_eq!(indexer_finalize::supported_lanes().len(), 8);
     // And ranking must still cover a lane nobody is waiting for, because a lane
     // can be present without being expected.
     assert!(indexer_finalize::lane_rank("kalshi") < indexer_finalize::UNRANKED_LANE_RANK);

@@ -95,6 +95,8 @@ boot-scoped and is not a merge key; no capture epoch exists.
 | 3 | `polymarket_rtds` |
 | 10 | `kalshi` |
 | 20 | `limitless` |
+| 30 | `txline_scores` |
+| 31 | `txline_odds` |
 
 A lane absent from the table ranks 1000 (above all known lanes). `replay/lanes.py`
 mirrors this table and a replay test fails if they drift. `--print-lane-ranks`

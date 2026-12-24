@@ -1,0 +1,28 @@
+[package]
+name = "txline-capture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Records the TxLINE scores and odds streams into sealed capture segments."
+
+[workspace]
+resolver = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+# The tape's own readers. What this crate writes is checked against them.
+indexer-segment = { path = "../../ingester/crates/segment" }
+indexer-types = { path = "../../ingester/crates/types" }
+getrandom = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+rustix = { version = "1", features = ["fs", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "net"] }

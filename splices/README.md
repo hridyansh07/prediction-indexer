@@ -48,6 +48,10 @@ reason.
 | `limitless` | `limitless` | `limitless` / `public_book` | `data/live/targets_limitless.json` |
 | `kalshi` | `kalshi` | `kalshi` / `public_book`, `public_trade`, `public_quote` | `data/live/targets_kalshi.json` |
 
+TxLINE is not in this table. Its two lanes come from a separate Rust recorder that
+writes the same envelopes and seals onto a tape of its own:
+[`txline/README.md`](txline/README.md).
+
 A broadcast feed refuses a `--targets` file rather than ignoring it. Targets files
 are written by the Targeter and read by `targeter.targets.load_targets`; a bad
 targets file never takes a live connection down. A missing targets file stops the
@@ -291,7 +295,7 @@ about the venue, never an ordering.
 | `record_id` | string | `<record_prefix>-<epoch>-<local_counter>`; non-empty ASCII with no quote, backslash or control character (the parser borrows the bytes without unescaping) |
 | `visible_ns` | uint | receive time, `CLOCK_REALTIME` ns |
 | `monotonic_ns` | uint | v2 only; `CLOCK_MONOTONIC` ns |
-| `venue` | enum | `polymarket` `kalshi` `limitless` `internal` |
+| `venue` | enum | `polymarket` `kalshi` `limitless` `txline` `internal` |
 | `stream` | enum | `public_book` `public_snapshot` `public_trade` `public_quote` `reference_event` `process` |
 | `connection_epoch` | string | same rules as `record_id`; new UUID per connection, or per run of overlapping sockets in a merged lane |
 | `local_counter` | uint | dense from 1 within the epoch |

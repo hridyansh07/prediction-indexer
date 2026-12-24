@@ -12,7 +12,7 @@
 //! are expected; a disabled Kalshi profile is not waited on." `compose.yaml`
 //! makes that concrete — `splice-kalshi`, `splice-polymarket-sports` and
 //! `splice-polymarket-rtds` sit behind opt-in profiles, so the default
-//! deployment runs three of the six lanes below. Treating this table as the
+//! deployment runs three of the lanes below. Treating this table as the
 //! expectation would mark every window of that deployment `incomplete` with
 //! three phantom `lane_missing` entries, which makes the completeness verdict
 //! worse than useless: it would report an outage that is a configuration choice,
@@ -51,6 +51,8 @@ pub const LANE_RANKS: &[(&str, u32)] = &[
     ("polymarket_rtds", 3),
     ("kalshi", 10),
     ("limitless", 20),
+    ("txline_scores", 30),
+    ("txline_odds", 31),
 ];
 
 /// Where a lane absent from the table sorts.
@@ -134,6 +136,8 @@ mod tests {
                 "polymarket_rtds",
                 "kalshi",
                 "limitless",
+                "txline_scores",
+                "txline_odds",
             ],
             "§1's table, in rank order"
         );
