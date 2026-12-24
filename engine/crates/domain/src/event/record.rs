@@ -327,7 +327,22 @@ impl<'de> Deserialize<'de> for SegmentRecord {
 }
 
 fn supported_schema(version: u16) -> bool {
-    matches!(version, crate::SEGMENT_SCHEMA_V3 | crate::SEGMENT_SCHEMA_V4)
+    matches!(
+        version,
+        crate::SEGMENT_SCHEMA_V3 | crate::SEGMENT_SCHEMA_V4 | crate::SEGMENT_SCHEMA_V5
+    )
+}
+
+/// Schemas stay closed: a variant is only valid in the versions that define it.
+fn introduced<E: serde::de::Error>(version: u16, event: SegmentEvent) -> Result<SegmentEvent, E> {
+    match event {
+        SegmentEvent::Control(ControlEvent::BooksEnded { .. })
+            if version < crate::SEGMENT_SCHEMA_V5 =>
+        {
+            Err(E::custom("books_ended is not part of this segment schema"))
+        }
+        event => Ok(event),
+    }
 }
 
 struct EventSeed(u16);
@@ -337,13 +352,14 @@ impl<'de> serde::de::DeserializeSeed<'de> for EventSeed {
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
-        if self.0 == crate::SEGMENT_SCHEMA_V3 {
+        let event = if self.0 == crate::SEGMENT_SCHEMA_V3 {
             super::schema3::Event::deserialize(deserializer)?
                 .try_into()
-                .map_err(serde::de::Error::custom)
+                .map_err(serde::de::Error::custom)?
         } else {
-            SegmentEvent::deserialize(deserializer)
-        }
+            SegmentEvent::deserialize(deserializer)?
+        };
+        introduced(self.0, event)
     }
 }
 
@@ -372,7 +388,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for ScopedEventSeed {
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
-        if self.0 == crate::SEGMENT_SCHEMA_V3 {
+        let event = if self.0 == crate::SEGMENT_SCHEMA_V3 {
             use super::schema3;
             let event =
                 match ScopedEvent::<schema3::Book, schema3::Trade>::deserialize(deserializer)? {
@@ -382,18 +398,17 @@ impl<'de> serde::de::DeserializeSeed<'de> for ScopedEventSeed {
                     ScopedEvent::NormalizationFault(v) => schema3::Event::NormalizationFault(v),
                     ScopedEvent::Trade(v) => schema3::Event::Trade(v),
                 };
-            event.try_into().map_err(serde::de::Error::custom)
+            event.try_into().map_err(serde::de::Error::custom)?
         } else {
-            Ok(
-                match ScopedEvent::<BookEvent, TradeEvent>::deserialize(deserializer)? {
-                    ScopedEvent::Control(v) => SegmentEvent::Control(v.0),
-                    ScopedEvent::Book(v) => SegmentEvent::Book(v.0),
-                    ScopedEvent::AuditAnchor(v) => SegmentEvent::AuditAnchor(v),
-                    ScopedEvent::NormalizationFault(v) => SegmentEvent::NormalizationFault(v),
-                    ScopedEvent::Trade(v) => SegmentEvent::Trade(v),
-                },
-            )
-        }
+            match ScopedEvent::<BookEvent, TradeEvent>::deserialize(deserializer)? {
+                ScopedEvent::Control(v) => SegmentEvent::Control(v.0),
+                ScopedEvent::Book(v) => SegmentEvent::Book(v.0),
+                ScopedEvent::AuditAnchor(v) => SegmentEvent::AuditAnchor(v),
+                ScopedEvent::NormalizationFault(v) => SegmentEvent::NormalizationFault(v),
+                ScopedEvent::Trade(v) => SegmentEvent::Trade(v),
+            }
+        };
+        introduced(self.0, event)
     }
 }
 
@@ -519,14 +534,19 @@ mod tests {
         ] {
             let record = SegmentRecord::new(header.clone(), event).unwrap();
             let canonical = String::from_utf8(record.to_canonical_json()).unwrap();
-            for version in [crate::SEGMENT_SCHEMA_V3, crate::SEGMENT_SCHEMA_V4] {
-                let line = if version == crate::SEGMENT_SCHEMA_V3 {
-                    canonical
-                        .replacen("\"schema_version\":4", "\"schema_version\":3", 1)
-                        .replace(",\"venue_time\":null", "")
-                } else {
-                    canonical.clone()
-                };
+            for version in [
+                crate::SEGMENT_SCHEMA_V3,
+                crate::SEGMENT_SCHEMA_V4,
+                crate::SEGMENT_SCHEMA_V5,
+            ] {
+                let mut line = canonical.replacen(
+                    "\"schema_version\":5",
+                    &format!("\"schema_version\":{version}"),
+                    1,
+                );
+                if version == crate::SEGMENT_SCHEMA_V3 {
+                    line = line.replace(",\"venue_time\":null", "");
+                }
                 let decoded = SegmentRecord::from_json_scoped(line.as_bytes()).unwrap();
                 assert_eq!(decoded, SegmentRecord::from_json(line.as_bytes()).unwrap());
                 assert_eq!(decoded.to_canonical_json(), line.as_bytes());
@@ -541,6 +561,57 @@ mod tests {
                     assert!(SegmentRecord::from_json(invalid.as_bytes()).is_ok());
                     assert!(SegmentRecord::from_json_scoped(invalid.as_bytes()).is_err());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn ended_books_exist_only_from_schema_five() {
+        let header = EventHeader::new(
+            1,
+            1,
+            None,
+            EventAddress::new(1, LaneId::new("x").unwrap(), 1, 0).unwrap(),
+            "record-1",
+            CanonicalProvenance::new(
+                Sha256::digest(b"source"),
+                1,
+                Sha256::digest(b"content"),
+                ContinuityVerdict::Lifecycle,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let ended = |instruments| {
+            SegmentRecord::new(
+                header.clone(),
+                SegmentEvent::Control(ControlEvent::BooksEnded {
+                    instruments,
+                    cause: crate::BooksEndedCause::ConnectionLost,
+                }),
+            )
+        };
+        assert!(ended(vec![]).is_err());
+        let record = ended(vec![InstrumentId::new("kalshi:A").unwrap()]).unwrap();
+        let line = String::from_utf8(record.to_canonical_json()).unwrap();
+        assert!(line.contains(
+            "{\"kind\":\"control\",\"value\":{\"kind\":\"books_ended\",\"value\":{\"instruments\":[\"kalshi:A\"],\"cause\":\"connection_lost\"}}}"
+        ));
+        for version in [3, 4, 5] {
+            let line = line.replacen(
+                "\"schema_version\":5",
+                &format!("\"schema_version\":{version}"),
+                1,
+            );
+            let bytes = line.as_bytes();
+            let raw = RawSegmentRecord::from_json(bytes).unwrap();
+            for decoded in [
+                SegmentRecord::from_json(bytes),
+                SegmentRecord::from_json_scoped(bytes),
+                SegmentRecord::from_canonical_json(bytes),
+                raw.into_record(),
+            ] {
+                assert_eq!(decoded.is_ok(), version == 5, "schema {version}");
             }
         }
     }

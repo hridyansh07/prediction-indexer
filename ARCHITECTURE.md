@@ -11,7 +11,8 @@ A frame that was never recorded is gone. A frame that was recorded and read
 wrongly is a code change away from being right. Everything below follows from
 that asymmetry:
 
-- A splice records every application delivery verbatim and filters nothing.
+- A splice records what arrives verbatim and judges nothing. Where two sockets
+  fill one lane, a second copy of an update is not written twice.
 - Normalization, book reconstruction, trust and economics happen at replay,
   never at capture.
 - Processes hand off through durable files and immutable objects, not sockets.
@@ -114,25 +115,28 @@ envelope_version delivery_index record_id visible_ns monotonic_ns venue stream
 connection_epoch local_counter source_cursor kind raw_payload
 ```
 
-`raw_payload` is the socket delivery verbatim. One delivery is one record; a
-vendor batch is never split. Lifecycle records (`connection_opened`,
+`raw_payload` is the socket delivery verbatim, less any entries of a Polymarket
+batch that the lane already has. One delivery is at most one record; a vendor
+batch is never split. Lifecycle records (`connection_opened`,
 `subscription_changed`, `connection_failed`, …) share the data tape so a gap and
 its reason stay together.
 
 | Counter | Whose | Scope | Answers |
 |---|---|---|---|
 | `delivery_index` | ours | one splice lifetime, dense | in what order this lane saw things |
-| `local_counter` | ours | one connection, resets on reconnect | where in this connection |
+| `local_counter` | ours | one epoch, dense, starts again with the next | where in this connection |
 | `source_cursor` | the venue's | whatever the venue offers | what the venue claims about its own continuity |
 
-A cursor records what the venue asserted, never what the splice inferred. A
-reconnect always mints a new `connection_epoch`.
+A cursor records what the venue asserted, never what the splice inferred. The
+Kalshi and Polymarket lanes are filled by two sockets each, and one
+`connection_epoch` lasts for as long as at least one of them is open. Elsewhere a
+reconnect always mints a new one.
 
 | Venue | Cursor | Can prove a dropped message? |
 |---|---|---|
-| Kalshi | `update_range` from `seq`, dense per subscription | yes |
+| Kalshi | `unsequenced`; `seq` is dense per subscription on one socket, so the splice checks it before merging | yes, per socket, at capture |
 | Limitless | `snapshot.last_update_id` (`version`), monotonic per market, not dense | no; staleness only |
-| Polymarket | `unsequenced`; a book `hash` allows downstream reconciliation | no |
+| Polymarket | `unsequenced`; `epoch` and `seq` are dense per market, so the splice checks them while merging | yes, at capture |
 
 ## 5. Order and continuity
 

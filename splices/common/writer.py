@@ -224,7 +224,13 @@ class LaneWriter:
                 except asyncio.QueueEmpty:
                     break
             drained = self._queue.empty()
-            await loop.run_in_executor(self._executor, self._apply, batch, drained)
+            try:
+                await loop.run_in_executor(self._executor, self._apply, batch, drained)
+            except Exception as error:  # noqa: BLE001 - latched and re-raised
+                # Also a seal or an fsync, not only a write. Nothing empties the
+                # queue from here on, so a producer must not wait for room in it.
+                self._fatal = error
+                raise
 
     def _consume(self, items: list[Record | _Rotate]) -> None:
         """Places records in the window their own receive time belongs to.
@@ -350,6 +356,10 @@ class LaneWriter:
         seal = self._segment.seal(reason, extra=self._metrics())
         self.seals.append(seal)
         return seal
+
+    @property
+    def failure(self) -> Exception | None:
+        return self._fatal
 
     @property
     def segment(self) -> SegmentWriter:

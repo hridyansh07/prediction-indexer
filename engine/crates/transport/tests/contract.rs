@@ -1416,7 +1416,7 @@ fn event_file_is_the_exact_publisher_stream_and_its_receipt_is_last() {
         ),
         (
             1,
-            "5ac5241926a7e604b7ef91302bba47efcf0bf0b628699cb12c04880c96eafd36"
+            "e8ff127c6ae8c1269cdc76d0ab1eddd9cd98b6f6dbf9b41f77113cf049d388fa"
         ),
         "publisher output changed: bump EVENT_FILE_VERSION here and in replay/event_file.py, \
          bump REPLAY_SEMANTICS_VERSION, then update this pair"

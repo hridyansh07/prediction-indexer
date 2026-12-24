@@ -15,7 +15,7 @@ pub use book::{
     AuditAnchor, BookDelta, BookEvent, BookKey, ContractOrientation, FullBook, Level, LevelChange,
     Side,
 };
-pub use control::ControlEvent;
+pub use control::{BooksEndedCause, ControlEvent};
 pub use error::DomainError;
 pub use fault::{FaultImpact, NormalizationFault};
 pub use identity::{InstrumentId, LaneId};

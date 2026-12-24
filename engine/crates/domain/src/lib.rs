@@ -11,9 +11,9 @@ mod mutation;
 mod numeric;
 
 pub use event::{
-    AuditAnchor, BookDelta, BookEvent, BookKey, CanonicalProvenance, ContinuityVerdict,
-    ContractOrientation, ControlEvent, DomainError, EventAddress, EventHeader, EventKind,
-    FaultImpact, FullBook, InstrumentId, LaneId, Level, LevelChange, NormalizationFault,
+    AuditAnchor, BookDelta, BookEvent, BookKey, BooksEndedCause, CanonicalProvenance,
+    ContinuityVerdict, ContractOrientation, ControlEvent, DomainError, EventAddress, EventHeader,
+    EventKind, FaultImpact, FullBook, InstrumentId, LaneId, Level, LevelChange, NormalizationFault,
     RawSegmentRecord, Resolution, SegmentEvent, SegmentRecord, Side, TradeEvent, VenueTime,
 };
 pub use hash::{BookStateHash, Sha1, Sha1Error};
@@ -31,4 +31,6 @@ pub use numeric::{
 pub const SEGMENT_SCHEMA_V3: u16 = 3;
 /// Current writer selection, independent of historical reader dispatch.
 pub const SEGMENT_SCHEMA_V4: u16 = 4;
-pub const SEGMENT_SCHEMA_VERSION: u16 = SEGMENT_SCHEMA_V4;
+/// Version 4 plus `ControlEvent::BooksEnded`, which earlier versions reject.
+pub const SEGMENT_SCHEMA_V5: u16 = 5;
+pub const SEGMENT_SCHEMA_VERSION: u16 = SEGMENT_SCHEMA_V5;

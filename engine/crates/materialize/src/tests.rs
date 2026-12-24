@@ -2071,7 +2071,16 @@ fn noncanonical_spelling_reads_identically_but_fails_the_audit() {
 }
 
 #[test]
-fn schema3_profile2_derivative_coexists_and_keeps_exact_old_event_bytes() {
+fn older_schema_derivatives_coexist_and_keep_their_exact_event_bytes() {
+    for schema in [
+        replay_domain::SEGMENT_SCHEMA_V3,
+        replay_domain::SEGMENT_SCHEMA_V4,
+    ] {
+        older_schema_derivative_stays_readable(schema);
+    }
+}
+
+fn older_schema_derivative_stays_readable(schema: u16) {
     struct Books(FakeNormalizer);
     impl Normalize for Books {
         fn descriptor(&self) -> &NormalizerDescriptor {
@@ -2112,11 +2121,15 @@ fn schema3_profile2_derivative_coexists_and_keeps_exact_old_event_bytes() {
     )
     .unwrap()
     .derivative;
-    let old_text = decoded_text(&current, "events.ndjson.zst")
-        .replace("\"schema_version\":4", "\"schema_version\":3")
-        .replace(",\"venue_time\":null", "");
+    let mut old_text = decoded_text(&current, "events.ndjson.zst").replace(
+        "\"schema_version\":5",
+        &format!("\"schema_version\":{schema}"),
+    );
+    if schema == replay_domain::SEGMENT_SCHEMA_V3 {
+        old_text = old_text.replace(",\"venue_time\":null", "");
+    }
     let mut old_spec = spec();
-    old_spec.normalized_schema_version = replay_domain::SEGMENT_SCHEMA_V3;
+    old_spec.normalized_schema_version = schema;
     let address =
         derivative_address_versions(&current.manifest.source_receipt, &old_spec, 1, 1, 2).unwrap();
     assert_ne!(address, current.pin.derivative_address);
@@ -2135,7 +2148,7 @@ fn schema3_profile2_derivative_coexists_and_keeps_exact_old_event_bytes() {
     fs::write(directory.join("events.ndjson.zst"), stored).unwrap();
     let mut manifest = current.manifest.clone();
     manifest.derivative_address = address.clone();
-    manifest.normalized_schema_version = replay_domain::SEGMENT_SCHEMA_V3;
+    manifest.normalized_schema_version = schema;
     manifest.events.logical = LogicalIdentity {
         sha256: Sha256::from_hex(&encoded.logical.sha256).unwrap(),
         byte_length: encoded.logical.byte_length,
@@ -2149,20 +2162,20 @@ fn schema3_profile2_derivative_coexists_and_keeps_exact_old_event_bytes() {
     fs::write(directory.join("manifest.json"), &manifest_bytes).unwrap();
     let mut receipt = current.receipt.clone();
     receipt.derivative_address = address.clone();
-    receipt.normalized_schema_version = replay_domain::SEGMENT_SCHEMA_V3;
+    receipt.normalized_schema_version = schema;
     receipt.events = manifest.events.clone();
     receipt.manifest.sha256 = Sha256::digest(&manifest_bytes);
     receipt.manifest.byte_length = manifest_bytes.len() as u64;
     let receipt_bytes = canonical_document(&receipt).unwrap();
     fs::write(directory.join("receipt.json"), &receipt_bytes).unwrap();
     let old = verify_derivative(&directory).unwrap();
-    assert_eq!(old.manifest.normalized_schema_version, 3);
+    assert_eq!(old.manifest.normalized_schema_version, schema);
     assert_eq!(old.manifest.materializer_version, 2);
     let mut reader = open_pinned(&pinned(&old), &ReadLimits::default()).unwrap();
     let mut reconstructed = String::new();
     while let Some(delivery) = reader.next_delivery().unwrap() {
         for record in delivery.records() {
-            assert_eq!(record.schema_version(), 3);
+            assert_eq!(record.schema_version(), schema);
             reconstructed.push_str(&String::from_utf8(record.to_canonical_json()).unwrap());
             reconstructed.push('\n');
         }
@@ -2192,7 +2205,7 @@ fn pinned_read_still_rejects_malformed_unsupported_reordered_and_bad_frames() {
             |text| {
                 let start = text[..text.len() - 1].rfind('\n').unwrap() + 1;
                 let last =
-                    text[start..].replacen("\"schema_version\":4", "\"schema_version\":3", 1);
+                    text[start..].replacen("\"schema_version\":5", "\"schema_version\":3", 1);
                 text.replace_range(start.., &last);
             },
         ),
@@ -2204,7 +2217,7 @@ fn pinned_read_still_rejects_malformed_unsupported_reordered_and_bad_frames() {
             },
         ),
         ("events.ndjson.zst", "invalid normalized event", |text| {
-            *text = text.replacen("{\"schema_version\":4", "{\"schema_version\":4,", 1);
+            *text = text.replacen("{\"schema_version\":5", "{\"schema_version\":5,", 1);
         }),
         (
             "events.ndjson.zst",
@@ -2212,7 +2225,7 @@ fn pinned_read_still_rejects_malformed_unsupported_reordered_and_bad_frames() {
             |text| {
                 let start = text[..text.len() - 1].rfind('\n').unwrap() + 1;
                 let last =
-                    text[start..].replacen("\"schema_version\":4", "\"schema_version\":99", 1);
+                    text[start..].replacen("\"schema_version\":5", "\"schema_version\":99", 1);
                 text.replace_range(start.., &last);
             },
         ),
@@ -2229,8 +2242,8 @@ fn pinned_read_still_rejects_malformed_unsupported_reordered_and_bad_frames() {
         ),
         ("events.ndjson.zst", "invalid normalized event", |text| {
             *text = text.replacen(
-                "{\"schema_version\":4",
-                "{\"unknown\":0,\"schema_version\":4",
+                "{\"schema_version\":5",
+                "{\"unknown\":0,\"schema_version\":5",
                 1,
             );
         }),

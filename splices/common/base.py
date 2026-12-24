@@ -39,6 +39,11 @@ from targeter.targets import TargetSet, TargetsError, load_targets
 
 LOGGER = logging.getLogger(__name__)
 
+#: How long leaving a connection may take. Once the loop stops reading a busy
+#: socket the client pauses it and never sees the server's close reply, so the
+#: library default is ten seconds of blindness at every reconnect.
+CLOSE_TIMEOUT_SECONDS = 1.0
+
 
 class Transport(Protocol):
     """A venue connection reduced to what the capture loop needs.
@@ -147,13 +152,10 @@ class BaseSplice:
     #: identical silence on the tape and mean opposite things.
     requires_targets: bool = True
 
-    #: How often the loop asks a venue to re-send state the connection may have
-    #: missed. Zero — the default — means the loop never calls
-    #: `request_stale_snapshots` at all, which is the disabled configuration for
-    #: every venue that cannot be asked and for any venue whose operator has
-    #: turned the sweep off. Read live rather than captured at loop start so a
-    #: venue that has to slow down can widen it from its own error handling.
-    snapshot_sweep_seconds: float = 0.0
+    #: The control record a changed target set writes. Replay ends every book on the
+    #: connection at `subscription_changed`, because this loop answers one by
+    #: reconnecting. A lane that changes its markets in place writes another name.
+    target_change_event: str = "subscription_changed"
 
     def __init__(
         self,
@@ -211,43 +213,8 @@ class BaseSplice:
     async def send_subscription(self, transport: Transport, targets: TargetSet) -> None:
         raise NotImplementedError
 
-    def subscription_pending(self) -> bool:
-        """Whether `send_subscription` left part of the subscription unsent.
-
-        Default: never, because one message subscribes everything. A venue that
-        must spread a large subscription over several messages sends the first
-        in `send_subscription` and the rest from `continue_subscription`.
-        """
-        return False
-
-    async def continue_subscription(self, transport: Transport, now: float) -> None:
-        """Send the next due part of a pending subscription, if one is due.
-
-        Called from the connection loop, between receives, so frames keep being
-        read and timestamped while a large subscription is still going out.
-        Holding the loop in `send_subscription` instead would leave arriving
-        snapshots in the socket buffer and stamp them late. ``now`` is
-        `time.monotonic()`. Whatever is raised here ends the epoch.
-        """
-        return None
-
     async def send_heartbeat(self, transport: Transport) -> None:
         """Default: nothing. Override where the venue closes an idle socket."""
-        return None
-
-    async def request_stale_snapshots(self, transport: Transport, targets: TargetSet) -> None:
-        """Ask the venue to re-send state for anything that has gone quiet.
-
-        Default: nothing, because most venues offer nothing to ask for. Shaped
-        like `send_heartbeat` — a hook the connection loop calls on a clock —
-        rather than a second loop with its own lifecycle, because the request
-        travels on the connection being protected and must stop when it does.
-
-        An override inherits `send_heartbeat`'s contract: whatever is raised here
-        ends the epoch. A venue that can recover from its own request failing
-        therefore records the failure and returns, and only a genuinely dead
-        socket is allowed to propagate.
-        """
         return None
 
     async def after_frame(self, transport: Transport, message: str) -> None:
@@ -509,33 +476,19 @@ class BaseSplice:
                     },
                 )
                 await self.send_subscription(transport, targets)
-                # `subscription_sent` marks the whole subscription having left,
-                # so a subscription spread over several messages records it once,
-                # after the last one.
-                subscribed = not self.subscription_pending()
-                if subscribed:
-                    await self._emit_control(
-                        "subscription_sent",
-                        {"target_digest": targets.digest, "target_count": len(targets)},
-                    )
+                await self._emit_control(
+                    "subscription_sent",
+                    {"target_digest": targets.digest, "target_count": len(targets)},
+                )
 
                 last_heartbeat = time.monotonic()
                 last_target_check = time.monotonic()
-                last_snapshot_sweep = time.monotonic()
                 while True:
                     now = time.monotonic()
                     if stop_after_seconds is not None and now - started >= stop_after_seconds:
                         stop = clean = True
                         await self._emit_control("connection_closing", {"reason": "time_limit"})
                         break
-                    if not subscribed:
-                        await self.continue_subscription(transport, now)
-                        if not self.subscription_pending():
-                            subscribed = True
-                            await self._emit_control(
-                                "subscription_sent",
-                                {"target_digest": targets.digest, "target_count": len(targets)},
-                            )
                     if self.requires_targets and now - last_target_check >= self.target_poll_seconds:
                         last_target_check = now
                         latest = await self._reload_targets(targets)
@@ -550,12 +503,6 @@ class BaseSplice:
                     if self.heartbeat_seconds and now - last_heartbeat >= self.heartbeat_seconds:
                         last_heartbeat = now
                         await self.send_heartbeat(transport)
-                    if (
-                        self.snapshot_sweep_seconds
-                        and now - last_snapshot_sweep >= self.snapshot_sweep_seconds
-                    ):
-                        last_snapshot_sweep = now
-                        await self.request_stale_snapshots(transport, targets)
 
                     try:
                         message = await asyncio.wait_for(
@@ -632,7 +579,7 @@ class BaseSplice:
             )
             return latest
         await self._emit_control(
-            "subscription_changed",
+            self.target_change_event,
             {
                 "from_digest": active.digest,
                 "to_digest": latest.digest,

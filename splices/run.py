@@ -49,12 +49,22 @@ FEEDS = {
 
 VENUES = tuple(FEEDS)
 
+#: Feeds whose updates can be told apart, so several sockets can fill one lane.
+MERGED_FEEDS = ("polymarket", "kalshi")
+DEFAULT_SOCKETS = 2
+#: How old a market's last book on the tape may get before a new one is asked for.
+DEFAULT_SNAPSHOT_MAX_AGE_SECONDS = 600.0
+
 
 def build_splice(feed: str, spool: Spool, targets: Path | None, *,
                  poll_seconds: float = 60.0,
-                 snapshot_max_age_seconds: float = 0.0, **kwargs):
+                 sockets: int = DEFAULT_SOCKETS,
+                 snapshot_max_age_seconds: float = DEFAULT_SNAPSHOT_MAX_AGE_SECONDS,
+                 **kwargs):
     """Imported lazily so a venue whose optional dependency is missing does not
     stop the others from running."""
+    if feed in MERGED_FEEDS:
+        kwargs.update(sockets=sockets, snapshot_max_age_seconds=snapshot_max_age_seconds)
     if feed == "polymarket":
         from splices.polymarket.splice import PolymarketSplice
 
@@ -68,8 +78,7 @@ def build_splice(feed: str, spool: Spool, targets: Path | None, *,
 
         # Credentials are read lazily at connect time, so an unconfigured Kalshi
         # never blocks constructing a splice for a venue that is configured.
-        return KalshiSplice(spool, targets, dotenv_path=PROJECT_ROOT / ".env",
-                            snapshot_max_age_seconds=snapshot_max_age_seconds, **kwargs)
+        return KalshiSplice(spool, targets, dotenv_path=PROJECT_ROOT / ".env", **kwargs)
     if feed == "polymarket-sports":
         from splices.polymarket.sports import PolymarketSportsSplice
 
@@ -109,16 +118,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--poll-seconds", type=float, default=60.0,
                         help="Snapshot poller only: how often a full book cycle runs. "
                              "This is the worst-case unverified window it can bound.")
-    # Defaulted off rather than to the splice's own 600, and the difference is
-    # deliberate. This is the entry point production runs, and a rejected command
-    # that drops the connection here costs tape. Turning it on stays one flag, so
-    # that enabling it is always the record that a human decided to.
-    parser.add_argument("--snapshot-max-age-seconds", type=float, default=0.0,
-                        help="Kalshi only: ask for an orderbook snapshot for any market "
-                             "that has not received one for this long. 0 disables the "
-                             "poller, which is the default: enabling it is a per-"
-                             "deployment decision. 600 is the measured value.")
-    return parser.parse_args()
+    parser.add_argument("--sockets", type=int, default=None,
+                        help=f"Connections filling the lane ({', '.join(MERGED_FEEDS)} only). "
+                             "Each carries the whole subscription and each update is written "
+                             f"once. Defaults to {DEFAULT_SOCKETS}.")
+    parser.add_argument("--snapshot-max-age-seconds", type=float,
+                        default=DEFAULT_SNAPSHOT_MAX_AGE_SECONDS,
+                        help=f"{', '.join(MERGED_FEEDS)} only: ask for a market's book again "
+                             "when its last one on the tape is this old, so that a reader "
+                             "starting mid-tape or after a damaged window finds one. "
+                             "0 turns it off.")
+    arguments = parser.parse_args()
+    if arguments.sockets is None:
+        arguments.sockets = DEFAULT_SOCKETS if arguments.feed in MERGED_FEEDS else 1
+    if arguments.sockets < 1:
+        parser.error("--sockets must be at least 1")
+    if arguments.sockets > 1 and arguments.feed not in MERGED_FEEDS:
+        parser.error(f"{arguments.feed} updates cannot be merged, so it runs one socket")
+    return arguments
 
 
 async def main_async(arguments: argparse.Namespace) -> int:
@@ -129,6 +146,7 @@ async def main_async(arguments: argparse.Namespace) -> int:
     splice = build_splice(
         arguments.feed, spool, arguments.targets,
         poll_seconds=arguments.poll_seconds,
+        sockets=arguments.sockets,
         snapshot_max_age_seconds=arguments.snapshot_max_age_seconds,
         backoff=BackoffPolicy(maximum_seconds=arguments.backoff_max_seconds),
         target_poll_seconds=arguments.target_poll_seconds,

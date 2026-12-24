@@ -513,7 +513,7 @@ fn multiply_invalid_messages_preserve_reject_precedence() {
 #[test]
 fn descriptor_is_versioned_and_config_changes_identity() {
     let default = Normalizer::new(Kalshi::default()).unwrap();
-    assert_eq!(PARSER_VERSION, 7);
+    assert_eq!(PARSER_VERSION, 8);
     let default_config = serde_json::to_vec(&json!({
         "schema_version": 2,
         "variables": {
@@ -1091,6 +1091,85 @@ fn malformed_unknown_and_ambiguous_shapes_have_stable_reject_codes() {
         reject_code(normalize(&sequenced(DELTA.trim(), "public_book", 4))),
         "sequence_cursor_mismatch"
     );
+}
+
+/// A lane filled by several sockets has no message sequence of its own.
+#[test]
+fn a_merged_lanes_frames_need_no_sequence_cursor() {
+    for (payload, stream, seq) in [
+        (SNAPSHOT.trim(), "public_book", 2),
+        (DELTA.trim(), "public_book", 3),
+        (TRADE.trim(), "public_trade", 2),
+    ] {
+        let merged = source(payload, stream, json!({"type":"unsequenced","counter":9}));
+        assert_eq!(
+            events(normalize(&merged)),
+            events(normalize(&sequenced(payload, stream, seq)))
+        );
+    }
+}
+
+#[test]
+fn lane_controls_end_only_the_books_they_name() {
+    use replay_domain::{BooksEndedCause, ControlEvent};
+    let control = |value: Value| normalize(&source(&value.to_string(), "process", Value::Null));
+    for (value, cause) in [
+        (
+            json!({"event":"books_ended","asset_ids":["KX-B","KX-A"]}),
+            BooksEndedCause::ConnectionLost,
+        ),
+        (
+            json!({"event":"subscription_updated","from_digest":"a","to_digest":"b",
+                   "added":["KX-C"],"removed":["KX-A","KX-B"]}),
+            BooksEndedCause::Unsubscribed,
+        ),
+    ] {
+        let SegmentEvent::Control(ControlEvent::BooksEnded {
+            instruments,
+            cause: found,
+        }) = &events(control(value))[0]
+        else {
+            panic!("expected ended books")
+        };
+        assert_eq!(*found, cause);
+        let names: Vec<_> = instruments.iter().map(|value| value.as_str()).collect();
+        assert_eq!(names, ["kalshi:KX-A", "kalshi:KX-B"]);
+    }
+    for value in [
+        json!({"event":"subscription_updated","from_digest":"a","to_digest":"b",
+               "added":["KX-C"],"removed":[]}),
+        json!({"event":"subscription_sent","socket":1,"target_digest":"b","target_count":2}),
+        json!({"event":"socket_opened","socket":1,"sockets":2,"target_digest":"b"}),
+        json!({"event":"socket_closed","socket":1,"reason":"failed","error_type":"E",
+               "error":"two\nlines","seconds_open":1.5}),
+        json!({"event":"socket_closed","socket":0,"reason":"time_limit","error_type":null,
+               "error":null,"seconds_open":1.5}),
+        json!({"event":"books_requested","socket":0,"reason":"old","asset_ids":["KX-A"]}),
+        json!({"event":"socket_report","socket":0,"frames":9,"written":5,"trimmed":0,
+               "repeats":4,"early":0,"holes":0}),
+    ] {
+        assert!(
+            matches!(control(value.clone()), Normalization::Ignored { .. }),
+            "{value}"
+        );
+    }
+    for (value, code) in [
+        (
+            json!({"event":"books_ended","asset_ids":[]}),
+            "invalid_control_asset_ids",
+        ),
+        (
+            json!({"event":"books_ended","asset_ids":["KX-A","KX-A"]}),
+            "duplicate_control_asset_id",
+        ),
+        (
+            json!({"event":"books_ended","asset_ids":["KX-A"],"new":1}),
+            "unknown_field",
+        ),
+        (json!({"event":"socket_opened"}), "invalid_control_field"),
+    ] {
+        assert_eq!(reject_code(control(value)), code);
+    }
 }
 
 #[test]

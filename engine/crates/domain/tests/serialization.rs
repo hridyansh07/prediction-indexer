@@ -101,7 +101,7 @@ fn record() -> SegmentRecord {
 #[test]
 fn canonical_json_matches_the_golden_vector_and_round_trips() {
     let expected = concat!(
-        "{\"schema_version\":4,\"header\":{\"order_ns\":1785409600000000000,",
+        "{\"schema_version\":5,\"header\":{\"order_ns\":1785409600000000000,",
         "\"visible_ns\":1785409600000000000,\"visible_tie_group\":7,",
         "\"address\":{\"canonical_seq\":42,\"lane\":\"lane-book-a\",",
         "\"delivery_index\":9001,\"event_index\":3},\"record_id\":\"record-42\",",
@@ -150,7 +150,7 @@ fn schema3_book_and_trade_records_preserve_their_closed_canonical_bytes() {
         let new = SegmentRecord::new(original.header().clone(), event).unwrap();
         let old = String::from_utf8(new.to_canonical_json())
             .unwrap()
-            .replace("\"schema_version\":4", "\"schema_version\":3")
+            .replace("\"schema_version\":5", "\"schema_version\":3")
             .replace(",\"venue_time\":null", "");
         for decoded in [
             SegmentRecord::from_json(old.as_bytes()).unwrap(),
@@ -163,7 +163,7 @@ fn schema3_book_and_trade_records_preserve_their_closed_canonical_bytes() {
         }
         let invalid_old = String::from_utf8(new.to_canonical_json())
             .unwrap()
-            .replace("\"schema_version\":4", "\"schema_version\":3");
+            .replace("\"schema_version\":5", "\"schema_version\":3");
         assert!(SegmentRecord::from_json(invalid_old.as_bytes()).is_err());
         assert!(SegmentRecord::from_canonical_json(invalid_old.as_bytes()).is_err());
         let missing_new = String::from_utf8(new.to_canonical_json())
@@ -276,8 +276,8 @@ fn unknown_fields_variants_and_versions_are_rejected() {
     let canonical = String::from_utf8(record().to_canonical_json()).unwrap();
     let cases = [
         canonical.replacen(
-            "{\"schema_version\":4",
-            "{\"unknown\":0,\"schema_version\":4",
+            "{\"schema_version\":5",
+            "{\"unknown\":0,\"schema_version\":5",
             1,
         ),
         canonical.replacen("\"side\":\"bid\"", "\"side\":\"offer\"", 1),
@@ -293,10 +293,10 @@ fn unknown_fields_variants_and_versions_are_rejected() {
     for invalid in cases {
         assert!(SegmentRecord::from_canonical_json(invalid.as_bytes()).is_err());
     }
-    let future = canonical.replacen("\"schema_version\":4", "\"schema_version\":5", 1);
+    let future = canonical.replacen("\"schema_version\":5", "\"schema_version\":6", 1);
     assert_eq!(
         SegmentRecord::from_canonical_json(future.as_bytes()),
-        Err(DomainError::UnsupportedSchemaVersion(5))
+        Err(DomainError::UnsupportedSchemaVersion(6))
     );
 }
 
@@ -411,11 +411,11 @@ fn invariant_bearing_composites_validate_when_deserialized_directly() {
 fn unsupported_segment_version_precedes_nested_invariant_failure() {
     let invalid = String::from_utf8(record().to_canonical_json())
         .unwrap()
-        .replacen("\"schema_version\":4", "\"schema_version\":5", 1)
+        .replacen("\"schema_version\":5", "\"schema_version\":6", 1)
         .replacen("\"canonical_seq\":42", "\"canonical_seq\":0", 1);
     assert_eq!(
         SegmentRecord::from_canonical_json(invalid.as_bytes()),
-        Err(DomainError::UnsupportedSchemaVersion(5))
+        Err(DomainError::UnsupportedSchemaVersion(6))
     );
 }
 
@@ -472,14 +472,14 @@ fn single_pass_decode_rejects_malformed_unknown_and_invalid_records() {
         String::new(),
         // unknown, reordered, duplicate and missing top-level fields
         canonical.replacen(
-            "{\"schema_version\":4",
-            "{\"unknown\":0,\"schema_version\":4",
+            "{\"schema_version\":5",
+            "{\"unknown\":0,\"schema_version\":5",
             1,
         ),
         canonical.replacen("}}}}", "}}},\"unknown\":0}", 1),
         canonical.replacen(
-            &format!("\"schema_version\":4,{header_field}"),
-            &format!("{header_field},\"schema_version\":4"),
+            &format!("\"schema_version\":5,{header_field}"),
+            &format!("{header_field},\"schema_version\":5"),
             1,
         ),
         canonical.replacen("}}}}", &(String::from("}}},") + header_field + "}"), 1),
@@ -519,13 +519,13 @@ fn single_pass_decode_rejects_malformed_unknown_and_invalid_records() {
     }
     // The version is checked before the header or event is interpreted.
     let future = canonical
-        .replacen("\"schema_version\":4", "\"schema_version\":5", 1)
+        .replacen("\"schema_version\":5", "\"schema_version\":6", 1)
         .replacen("\"canonical_seq\":42", "\"canonical_seq\":0", 1);
     assert_eq!(
         SegmentRecord::from_json(future.as_bytes()),
-        Err(DomainError::UnsupportedSchemaVersion(5))
+        Err(DomainError::UnsupportedSchemaVersion(6))
     );
-    let future = canonical.replacen("\"schema_version\":4", "\"schema_version\":99", 1);
+    let future = canonical.replacen("\"schema_version\":5", "\"schema_version\":99", 1);
     assert_eq!(
         SegmentRecord::from_json(future.as_bytes()),
         Err(DomainError::UnsupportedSchemaVersion(99))

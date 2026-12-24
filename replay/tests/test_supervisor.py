@@ -186,15 +186,15 @@ class BudgetTests(unittest.TestCase):
         s.failed(x, 110, config()["limits"])
         self.assertEqual((x["best"], x["stagnant"]), (110, 0))
 
-    def test_source_evidence_profile_accepts_both_supported_event_schemas(self):
+    def test_source_evidence_profile_accepts_every_supported_event_schema(self):
         descriptor = s.normalizer_descriptor(normalizer())
-        for version in (3, 4):
+        for version in (3, 4, 5):
             with self.subTest(schema_version=version):
                 s._validate_input_binding(metadata_pin(version), descriptor)
 
     def test_source_evidence_profile_rejects_unknown_or_mismatched_event_schemas(self):
         descriptor = s.normalizer_descriptor(normalizer())
-        for receipt_version, manifest_version in ((5, 5), (4.0, 4.0), (3, 4), (4, 3)):
+        for receipt_version, manifest_version in ((6, 6), (5.0, 5.0), (3, 4), (5, 4)):
             with self.subTest(receipt=receipt_version, manifest=manifest_version):
                 with self.assertRaisesRegex(ProtocolError, "source-evidence profile 2"):
                     s._validate_input_binding(
@@ -223,7 +223,7 @@ class BudgetTests(unittest.TestCase):
     def test_normalizer_hash_parity_and_closed_scale_binding(self):
         value = normalizer()
         value["venues"][0].update(
-            bundle_id="prediction-indexer/kalshi-normalizer/v7", parser_version=7
+            bundle_id="prediction-indexer/kalshi-normalizer/v8", parser_version=8
         )
         value["venues"][0]["config"]["variables"]["price_scale"]["value"] = 4
         value["venues"][0]["config"]["variables"]["quantity_scale"]["value"] = 2
@@ -233,18 +233,18 @@ class BudgetTests(unittest.TestCase):
         value["venues"][1]["config"]["variables"]["price_scale"]["value"] = 3
         value["venues"][1]["config"]["variables"]["quantity_scale"]["value"] = 6
         value["venues"][2].update(
-            bundle_id="prediction-indexer/polymarket-normalizer/v5", parser_version=5
+            bundle_id="prediction-indexer/polymarket-normalizer/v6", parser_version=6
         )
         value["venues"][2]["config"]["variables"]["price_scale"]["value"] = 4
         value["venues"][2]["config"]["variables"]["quantity_scale"]["value"] = 6
         descriptor = s._normalizer_descriptor(value)
         self.assertEqual(
             descriptor["bundle_sha256"],
-            "6cc755369cbc9a92652ce15420c7791943ce973babb9be70f0faeae3b7a65311",
+            "44339a405d447d262f0b48442faa8e055a6bdb31ad1f0edc1d7902190df88cea",
         )
         self.assertEqual(
             descriptor["config_sha256"],
-            "b192481ebcd91b77250f79938084048ce15306e490d4f0f436ca4390408edf53",
+            "ed4d4760f2caf452d4628737da14a305bf4291f294bab66339e46e9f7331ecd0",
         )
 
         valid = config()

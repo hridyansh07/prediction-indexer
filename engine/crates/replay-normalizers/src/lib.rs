@@ -23,6 +23,7 @@ use indexer_types::{EnvelopeView, Sha256, Venue};
 use serde::{Deserialize, Serialize};
 
 mod kalshi;
+mod lane;
 mod limitless;
 mod polymarket;
 
@@ -68,7 +69,7 @@ fn schema3_projection(record: &replay_domain::SegmentRecord) -> Vec<u8> {
             "",
         );
     }
-    json = json.replacen("\"schema_version\":4", "\"schema_version\":3", 1);
+    json = json.replacen("\"schema_version\":5", "\"schema_version\":3", 1);
     let old = replay_domain::SegmentRecord::from_canonical_json(json.as_bytes()).unwrap();
     assert_eq!(old.to_canonical_json(), json.as_bytes());
     assert_eq!(
@@ -425,11 +426,11 @@ mod composite_tests {
         );
         assert_eq!(
             default.descriptor().bundle_sha256.as_hex(),
-            "6cc755369cbc9a92652ce15420c7791943ce973babb9be70f0faeae3b7a65311"
+            "44339a405d447d262f0b48442faa8e055a6bdb31ad1f0edc1d7902190df88cea"
         );
         assert_eq!(
             default.descriptor().config_sha256.as_hex(),
-            "b192481ebcd91b77250f79938084048ce15306e490d4f0f436ca4390408edf53"
+            "ed4d4760f2caf452d4628737da14a305bf4291f294bab66339e46e9f7331ecd0"
         );
         let changed = CanonicalNormalizer::new(
             kalshi::Kalshi::default(),

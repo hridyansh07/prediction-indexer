@@ -184,6 +184,11 @@ class Spool:
         self.records_written += 1
         return len(line)
 
+    @property
+    def failure(self) -> Exception | None:
+        """What stopped the writer, after which it accepts nothing."""
+        return self._writer.failure if self._writer is not None else None
+
     async def wait_for_writer_failure(self) -> None:
         """Propagates a background storage failure to the splice run task."""
         if self._writer is None:
