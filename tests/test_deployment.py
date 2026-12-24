@@ -70,6 +70,21 @@ class ComposeArchiveCredentialTests(unittest.TestCase):
                 self.assertIn("${CANONICAL_REAPER_RETENTION_HOURS:-18}", configured)
                 self.assertIn("--canonical-root", configured)
 
+    def test_txline_has_its_own_tape_that_nothing_archives(self) -> None:
+        recorder = self.service("splice-txline")
+        finalizer = self.service("finalizer-txline")
+        for service in (recorder, finalizer):
+            self.assertIn("- txline\n", service)
+            self.assertIn("/var/lib/prediction-indexer/txline/spool", service)
+            self.assertIn("${SEGMENT_SECONDS:-1800}", service)
+            self.assertNotIn("*archive-volume", service)
+        for lane in ("txline_scores", "txline_odds"):
+            self.assertIn(f"--expect-lane\n      - {lane}\n", finalizer)
+        # The recorder's spool, the finalizer's spool and canonical root; one key.
+        self.assertEqual(self.compose.count("prediction-indexer/txline/"), 3)
+        self.assertEqual(self.compose.count("TX_LINE_API_KEY"), 2)
+        self.assertEqual(recorder.count("TX_LINE_API_KEY"), 2)
+
     def test_ingest_store_reaper_is_one_shot_audit_first_and_uses_the_rust_image(
         self,
     ) -> None:

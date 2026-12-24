@@ -36,6 +36,7 @@ data.
  Splices (one process per lane)           venue WebSockets / pollers
    kalshi · polymarket · polymarket_snapshots · limitless
    (+ polymarket_sports, polymarket_rtds reference feeds)
+   (+ txline_scores, txline_odds: a Rust recorder on its own spool and canonical root)
         │  spool/lane=<lane>/date=<day>/<segment>.ndjson + .seal.json
         ▼
  Ingester (Rust, network-free)

@@ -31,6 +31,8 @@ running; nothing errors, and canonical evidence and archival silently stop.
 | `ingester` | *(none)* | ingester |
 | `splice-kalshi` | `kalshi` | capture |
 | `splice-polymarket-sports`, `splice-polymarket-rtds` | `reference` | capture |
+| `splice-txline` | `txline` | txline |
+| `finalizer-txline` | `txline` | ingester |
 | `finalizer`, `finalizer-once` | `ops` | ingester |
 | `ingester-integrity` | `ops` | ingester |
 | `ingest-store-reaper` | `ops` | ingester |

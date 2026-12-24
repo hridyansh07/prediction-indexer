@@ -17,6 +17,7 @@ data
 ingester/target
 encoder/rust/target
 engine/target
+splices/txline/target
 secrets
 
 # Local bench evidence and project-contained agent worktrees never enter builds.

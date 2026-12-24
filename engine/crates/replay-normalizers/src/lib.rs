@@ -310,6 +310,10 @@ impl Normalize for CanonicalNormalizer {
             Venue::Internal => Ok(Normalization::Ignored {
                 reason_code: "internal_venue".to_owned(),
             }),
+            // Recorded on its own tape; nothing here reads it yet.
+            Venue::Txline => Ok(Normalization::Ignored {
+                reason_code: "txline_not_normalized".to_owned(),
+            }),
         }
     }
 

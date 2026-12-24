@@ -35,6 +35,7 @@ wire_enum!(Venue, "venue", {
     Polymarket => "polymarket",
     Kalshi     => "kalshi",
     Limitless  => "limitless",
+    Txline     => "txline",
     Internal   => "internal",
 });
 
@@ -179,6 +180,7 @@ mod tests {
             Venue::Polymarket,
             Venue::Kalshi,
             Venue::Limitless,
+            Venue::Txline,
             Venue::Internal,
         ] {
             assert_eq!(Venue::from_wire(venue.as_str()), Some(venue));

@@ -197,6 +197,7 @@ Read only the rows relevant to the task, but read those documents completely.
 | Repository architecture or component boundaries | [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md) | the component README for each layer touched |
 | Envelope fields, clocks, counters, source cursors | [`splices/README.md`](splices/README.md) | [`ingester/FORMATS.md`](ingester/FORMATS.md), clock tests in `tests/test_capture_clock.py` and `tests/test_envelope.py` |
 | Splice connection/auth/subscription/reconnect/writer behavior | [`splices/README.md`](splices/README.md) | venue tests under `tests/test_*_splice.py`, `tests/test_spool.py`, `tests/test_writer_queue.py` |
+| TxLINE recorder and its tape | [`splices/txline/README.md`](splices/txline/README.md) | [`splices/README.md`](splices/README.md), [`ingester/FORMATS.md`](ingester/FORMATS.md), `splices/txline/tests/recorder.rs`; TxLINE data is never committed or published |
 | Sealed segments, k-way merge, canonical sequencing, continuity, finalizer | [`ingester/README.md`](ingester/README.md), [`ingester/FORMATS.md`](ingester/FORMATS.md) | [`encoder/README.md`](encoder/README.md), Rust crate-local tests, `tests/test_sealed_capture_failure_proofs.py` |
 | Python/Rust Zstd codec or canonical compressed output | [`encoder/README.md`](encoder/README.md) | [`archive/FORMATS.md`](archive/FORMATS.md), `tests/test_encoder.py`, `tests/test_no_sbe.py` |
 | Raw/canonical archiver, object stores, receipts, manifests, reapers | [`archive/README.md`](archive/README.md), [`archive/FORMATS.md`](archive/FORMATS.md) | [`ingester/FORMATS.md`](ingester/FORMATS.md), `tests/test_archive*.py`, `tests/test_canonical_*.py`, `tests/test_gcsstore.py`, `tests/test_reaper.py` |
@@ -301,6 +302,12 @@ For the native replay decoder (`replay/native/`, `replay/cut_file.py`):
 cargo test --manifest-path replay/native/Cargo.toml
 .venv/bin/python replay/native/build.py   # test_cut_file skips without it
 .venv/bin/python -m unittest replay.tests.test_cut_file
+```
+
+For the TxLINE recorder, whose tests take about six seconds and stay offline:
+
+```bash
+cargo test --manifest-path splices/txline/Cargo.toml
 ```
 
 For normalizer, derivative or risk work:

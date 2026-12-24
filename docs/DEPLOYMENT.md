@@ -4,7 +4,7 @@ Three Compose files, three independent deployments:
 
 | File | Deploys | Image(s) |
 |---|---|---|
-| `compose.yaml` | Capture: targeter, splices, ingester, finalizer, archiver, reapers | `docker/python.Dockerfile` (capture), `docker/ingester.Dockerfile` (Rust ingester/finalizer) |
+| `compose.yaml` | Capture: targeter, splices, ingester, finalizer, archiver, reapers | `docker/python.Dockerfile` (capture), `docker/ingester.Dockerfile` (Rust ingester/finalizer), `docker/txline.Dockerfile` (TxLINE recorder) |
 | `compose.targeter-v2.yaml` | Overlay with the Targeter v2 run-retention and integrity services (`ops` profile) | capture image |
 | `compose.universe.yaml` | Event Universe read API, its one-shot jobs, and the optional Caddy TLS edge (`edge` profile) | `docker/universe.Dockerfile` |
 
@@ -47,6 +47,8 @@ started by `up -d` unless the profile is named.
 | `splice-polymarket` | none | Polymarket market WebSocket |
 | `splice-limitless` | none | Limitless market feed |
 | `splice-polymarket-snapshots` | none | Polled Polymarket book snapshots |
+| `splice-txline` | `txline` | TxLINE scores and odds, two connections each, onto the separate `txline/` tape |
+| `finalizer-txline` | `txline` | Long-lived; the finalizer for the `txline/` tape |
 | `ingester` | none | Tails all spool lanes into the derived ingest store |
 | `splice-kalshi` | `kalshi` | Authenticated Kalshi feed |
 | `splice-polymarket-sports` | `reference` | Polymarket sports reference feed |
@@ -172,6 +174,23 @@ docker compose logs -f splice-kalshi
 
 Compose mounts the key read-only at `/run/secrets/kalshi-private-key.pem`; the
 bind does not create a missing host path.
+
+For TxLINE, set `TX_LINE_API_KEY` in `.env` and name the profile:
+
+```bash
+docker compose --profile txline up -d --build
+docker compose logs -f splice-txline
+```
+
+The tape is `txline/spool` and `txline/canonical` under `CAPTURE_DATA_ROOT`, with
+the same window length as the venue tape. It is kept on this host only: no archiver
+copies it and no reaper frees it, so watch the disk. Measured before kickoff it grew
+at about 0.25 GB a day; a game day is unmeasured. The log prints each connection
+opened or lost and why. See [`splices/txline/README.md`](../splices/txline/README.md).
+
+To record Polymarket's own game state beside it, start `splice-polymarket-sports`
+(`reference` profile). That lane is on the venue tape. Receive times on the two
+tapes come from the same host clock and can be compared directly.
 
 **Sockets per lane.** The Kalshi and Polymarket splices each open
 `CAPTURE_SOCKETS` connections (default `2`) and write every update once, so a
