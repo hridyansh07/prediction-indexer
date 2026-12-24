@@ -142,38 +142,6 @@ services:
     volumes:
       - *data-volume
 
-  splice-limitless:
-    <<: *capture-service
-    depends_on:
-      targeter:
-        condition: service_started
-    command:
-      - python
-      - -u
-      - docker/wait_for_target.py
-      - /var/lib/prediction-indexer/live/targeter-v2/current.json
-      - --
-      - python
-      - -u
-      - splices/run.py
-      - limitless
-      - --targets
-      - /var/lib/prediction-indexer/live/targeter-v2/current.json
-      - --spool-root
-      - /var/lib/prediction-indexer/spool
-      - --target-poll-seconds
-      - "${TARGET_POLL_SECONDS:-30}"
-      - --fsync-interval-seconds
-      - "${FSYNC_INTERVAL_SECONDS:-0.25}"
-      - --backoff-max-seconds
-      - "${BACKOFF_MAX_SECONDS:-60}"
-      - --segment-seconds
-      - "${SEGMENT_SECONDS:-1800}"
-      - --writer-queue-capacity
-      - "${WRITER_QUEUE_CAPACITY:-20000}"
-    volumes:
-      - *data-volume
-
   splice-polymarket-snapshots:
     <<: *capture-service
     depends_on:
@@ -404,7 +372,7 @@ services:
   #
   # `--expect-lane` must list exactly the splices this deployment runs. §3: "The
   # deployment manifest defines which lanes are expected; a disabled Kalshi
-  # profile is not waited on." Three of the four below are the services with no
+  # profile is not waited on." Two of the three below are the services with no
   # profile gate; `kalshi` is listed because this deployment enables the `kalshi`
   # profile. **Turning that profile off means removing the line**, and enabling
   # the `reference` profile means adding `polymarket_sports` and
@@ -425,8 +393,6 @@ services:
       - polymarket
       - --expect-lane
       - polymarket_snapshots
-      - --expect-lane
-      - limitless
       - --expect-lane
       - kalshi
       # Must match the splices' SEGMENT_SECONDS above. This is the authority for
@@ -458,8 +424,6 @@ services:
       - polymarket
       - --expect-lane
       - polymarket_snapshots
-      - --expect-lane
-      - limitless
       - --expect-lane
       - kalshi
       - --window-seconds

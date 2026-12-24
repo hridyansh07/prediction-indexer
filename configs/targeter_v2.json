@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "note": "Sports-first event selection. Admission uses normalized dollar/USDC moneyline volume; vendor-native contract counts remain diagnostics only.",
   "sports": [
     "soccer",
@@ -10,7 +10,7 @@
   ],
   "selection": {
     "minimum_venues": 2,
-    "preferred_venues": 3,
+    "preferred_venues": 2,
     "discovery_horizon_seconds": 172800,
     "pre_event_seconds": 3600,
     "run_interval_seconds": 600,
@@ -26,7 +26,6 @@
   },
   "target_budgets": {
     "kalshi": 1000,
-    "polymarket": 1000,
-    "limitless": 400
+    "polymarket": 1000
   }
 }

@@ -43,13 +43,12 @@
       "$ref": "#/$defs/ranking"
     },
     "target_budgets": {
-      "description": "Per-venue subscription-ID budgets. Allocation is bundle-atomic.",
+      "description": "Per-venue subscription-ID budgets. Allocation is bundle-atomic. A venue without a budget is not contacted and not captured; only limitless may be left out.",
       "type": "object",
       "additionalProperties": false,
       "required": [
         "kalshi",
-        "polymarket",
-        "limitless"
+        "polymarket"
       ],
       "properties": {
         "kalshi": {

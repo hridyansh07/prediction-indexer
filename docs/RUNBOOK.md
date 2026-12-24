@@ -26,7 +26,7 @@ running; nothing errors, and canonical evidence and archival silently stop.
 
 | Service | Profile | Image |
 |---|---|---|
-| `splice-polymarket`, `splice-limitless`, `splice-polymarket-snapshots` | *(none)* | capture |
+| `splice-polymarket`, `splice-polymarket-snapshots` | *(none)* | capture |
 | `targeter` | *(none)* | capture |
 | `ingester` | *(none)* | ingester |
 | `splice-kalshi` | `kalshi` | capture |
@@ -62,7 +62,6 @@ dc --profile ops --profile kalshi pull
 # Splices one at a time: the capture gaps then do not land in the same window,
 # which keeps cross-venue comparison usable across the restart.
 dc up -d splice-polymarket
-dc up -d splice-limitless
 dc up -d splice-polymarket-snapshots
 dc --profile kalshi up -d splice-kalshi
 
@@ -280,8 +279,8 @@ published generations are never touched.
 sudo python3 -m json.tool $DATA/ops/last_finalizer_sweep.json | head -30
 ```
 
-- `expected_lanes` must list **exactly** the splices you run. Four right now:
-  `polymarket`, `polymarket_snapshots`, `limitless`, `kalshi`.
+- `expected_lanes` must list **exactly** the splices you run. Three right now:
+  `polymarket`, `polymarket_snapshots`, `kalshi`.
 - `unexpected_lanes` should be empty. A lane here is being merged into canonical
   but never counted toward completeness — its outage would be invisible and every
   window would still read complete. Add it to `--expect-lane` on `finalizer` and `finalizer-once` in `compose.yaml`.

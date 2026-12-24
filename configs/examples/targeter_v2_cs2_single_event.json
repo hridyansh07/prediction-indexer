@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "note": "Example: the single best Counter-Strike 2 event, compared by moneyline volume first. A consumer-specific strategy file: venue mapping comes from the catalogue in the Targeter image. Admission gates are identical to the shipped configs/targeter_v2.json.",
   "sports": [
     "soccer",
@@ -10,7 +10,7 @@
   ],
   "selection": {
     "minimum_venues": 2,
-    "preferred_venues": 3,
+    "preferred_venues": 2,
     "discovery_horizon_seconds": 172800,
     "pre_event_seconds": 3600,
     "run_interval_seconds": 600,
@@ -63,16 +63,12 @@
         "esports.map_winner": 3
       },
       "venue_set": {
-        "kalshi+polymarket": 2,
-        "limitless+polymarket": 2,
-        "kalshi+limitless": 1,
-        "kalshi+limitless+polymarket": 3
+        "kalshi+polymarket": 1
       }
     }
   },
   "target_budgets": {
     "kalshi": 1000,
-    "polymarket": 1000,
-    "limitless": 400
+    "polymarket": 1000
   }
 }

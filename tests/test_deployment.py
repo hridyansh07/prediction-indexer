@@ -120,7 +120,19 @@ class TargeterV2DeploymentTests(unittest.TestCase):
         self.assertNotIn("targets_polymarket.json", compose)
         self.assertNotIn("targets_limitless.json", compose)
         self.assertNotIn("targets_kalshi.json", compose)
-        self.assertGreaterEqual(compose.count("/live/targeter-v2/current.json"), 8)
+        self.assertEqual(compose.count("/live/targeter-v2/current.json"), 6)
+
+    def test_limitless_is_neither_run_nor_waited_for(self) -> None:
+        # A lane that is expected but never runs makes every window incomplete.
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("limitless", compose)
+        for service in ("finalizer", "finalizer-once"):
+            start = compose.index(f"\n  {service}:\n")
+            block = compose[start:compose.index("\n    volumes:", start)]
+            self.assertEqual(
+                re.findall(r"--expect-lane\n\s+- (\w+)", block),
+                ["polymarket", "polymarket_snapshots", "kalshi"],
+            )
 
     def test_override_holds_only_the_ops_services(self) -> None:
         document = self.override_path.read_text(encoding="utf-8")

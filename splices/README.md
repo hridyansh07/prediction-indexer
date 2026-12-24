@@ -48,6 +48,9 @@ reason.
 | `limitless` | `limitless` | `limitless` / `public_book` | `data/live/targets_limitless.json` |
 | `kalshi` | `kalshi` | `kalshi` / `public_book`, `public_trade`, `public_quote` | `data/live/targets_kalshi.json` |
 
+Limitless is no longer deployed: Compose does not run it and the shipped strategy
+gives it no budget. The feed stays here because recorded Limitless tapes are still read.
+
 TxLINE is not in this table. Its two lanes come from a separate Rust recorder that
 writes the same envelopes and seals onto a tape of its own:
 [`txline/README.md`](txline/README.md).

@@ -942,14 +942,20 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
         )
 
     budgets = document.get("target_budgets")
-    if not isinstance(budgets, dict) or set(budgets) != {"kalshi", "polymarket", "limitless"}:
-        raise StrategyError("target_budgets must name kalshi, polymarket, and limitless")
+    if (
+        not isinstance(budgets, dict)
+        or not {"kalshi", "polymarket"} <= set(budgets)
+        or not set(budgets) <= {"kalshi", "polymarket", "limitless"}
+    ):
+        raise StrategyError("target_budgets must name kalshi and polymarket, and may name limitless")
     if any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 0
         for value in budgets.values()
     ):
         raise StrategyError("target budgets must be positive integers")
-    target_budgets = dict(budgets)
+    # A venue left out is not captured. It keeps an entry, because every report
+    # and generation names all supported venues, but it is never asked.
+    target_budgets = {"limitless": 0, **budgets}
 
     version = document.get("version", 1)
     if isinstance(version, bool) or not isinstance(version, int) or version <= 0:

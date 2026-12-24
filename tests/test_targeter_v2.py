@@ -52,7 +52,7 @@ from targeter.v2.selection import select_targets
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STRATEGY_PATH = ROOT / "configs" / "targeter_v2.json"
+STRATEGY_PATH = ROOT / "tests" / "fixtures" / "targeter_v2_three_venues.json"
 NOW = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
 START = NOW + timedelta(minutes=50)
 

@@ -135,7 +135,8 @@ domain.
 
 - `report_version: 3`, `mode: shadow`, matching `strategy_version`,
   `input_complete: true`, empty `discovery_failures`, and complete catalogue
-  summaries for exactly Kalshi, Polymarket and Limitless;
+  summaries for exactly Kalshi, Polymarket and Limitless (empty and marked
+  `venue_not_captured` when the strategy gives Limitless no budget);
 - a non-empty selection, or schema-v3 continuity evidence authorizing
   retirement of every prior bundle (terminal-empty);
 - every selected bundle on at least `minimum_venues` venues and its target IDs
