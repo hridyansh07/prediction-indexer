@@ -36,7 +36,8 @@ from targeter.v2.selection import _capped_markets, select_targets
 from tests.test_targeter_v2 import snapshot as soccer_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
-STRATEGY_PATH = ROOT / "configs" / "targeter_v2.json"
+SHIPPED_PATH = ROOT / "configs" / "targeter_v2.json"
+STRATEGY_PATH = ROOT / "tests" / "fixtures" / "targeter_v2_three_venues.json"
 EXAMPLE_PATH = ROOT / "configs" / "examples" / "targeter_v2_cs2_single_event.json"
 SCHEMA_PATH = ROOT / "configs" / "targeter_v2.schema.json"
 CATALOGUE_PATH = ROOT / "targeter" / "v2" / "catalogue.json"
@@ -741,11 +742,12 @@ class RankingTests(unittest.TestCase):
 
     def test_shipped_example_selects_the_most_liquid_cs2_event(self) -> None:
         strategy = load_strategy(EXAMPLE_PATH)
+        venues = ("kalshi", "polymarket")
         groups = catalogs(
-            esports("e1", maps=(1, 2), ml_volume=20_000),
-            esports("e2", ml_volume=60_000),
-            esports("e3", game=DOTA, ml_volume=90_000),
-            esports("e4", maps=(1,), ml_volume=40_000),
+            esports("e1", maps=(1, 2), ml_volume=20_000, venues=venues),
+            esports("e2", ml_volume=60_000, venues=venues),
+            esports("e3", game=DOTA, ml_volume=90_000, venues=venues),
+            esports("e4", maps=(1,), ml_volume=40_000, venues=venues),
         )
         result = select_targets(groups, strategy=strategy, now=NOW)
         self.assertEqual([c.bundle.participants[0] for c in result.selected], ["Alpha e2"])
@@ -958,7 +960,7 @@ class SchemaSyncTests(unittest.TestCase):
 
     def test_example_config_loads_and_matches_its_description(self) -> None:
         strategy = load_strategy(EXAMPLE_PATH)
-        shipped = load_strategy(STRATEGY_PATH)
+        shipped = load_strategy(SHIPPED_PATH)
         self.assertEqual(strategy.scope.sports, frozenset({"esports"}))
         self.assertEqual(strategy.scope.games, frozenset({CS2}))
         self.assertEqual(strategy.maximum_bundles, 1)
@@ -974,7 +976,7 @@ class SchemaSyncTests(unittest.TestCase):
             self.assertEqual(getattr(strategy, field), getattr(shipped, field), field)
 
     def test_example_is_the_shipped_strategy_plus_the_v1_fields(self) -> None:
-        shipped = json.loads(STRATEGY_PATH.read_text(encoding="utf-8"))
+        shipped = json.loads(SHIPPED_PATH.read_text(encoding="utf-8"))
         example = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
         self.assertEqual(set(example) - set(shipped), {"scope", "ranking"})
         for key in set(shipped) - {"note", "selection"}:
@@ -985,7 +987,7 @@ class CatalogueTests(unittest.TestCase):
     """The venue mapping is static data shipped with Targeter, not strategy."""
 
     def test_strategy_records_the_catalogue_it_resolved_against(self) -> None:
-        strategy = load_strategy(STRATEGY_PATH)
+        strategy = load_strategy(SHIPPED_PATH)
         catalogue = json.loads(CATALOGUE_PATH.read_text(encoding="utf-8"))
         self.assertEqual(strategy.catalogue_version, catalogue["version"])
         self.assertEqual(

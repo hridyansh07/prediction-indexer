@@ -16,8 +16,8 @@ targeter (one-shot, cron) ──> live/targeter-v2/current.json  (atomic pointer
                                    │
         ┌──────────────────────────┼───────────────────────────┐
         v                          v                           v
- splice-polymarket          splice-limitless      splice-polymarket-snapshots
-        │                          │                           │      (+ splice-kalshi)
+ splice-polymarket            splice-kalshi       splice-polymarket-snapshots
+        │                          │                           │
         └──────────────┬───────────┴───────────────────────────┘
                        v
               spool/lane=*/date=*/   sealed NDJSON segments + seals
@@ -45,7 +45,6 @@ started by `up -d` unless the profile is named.
 |---|---|---|
 | `targeter` | none | One discovery/archive/publish transaction (`targeter/run_v2.py --mode publish`); `restart: "no"` |
 | `splice-polymarket` | none | Polymarket market WebSocket |
-| `splice-limitless` | none | Limitless market feed |
 | `splice-polymarket-snapshots` | none | Polled Polymarket book snapshots |
 | `splice-txline` | `txline` | TxLINE scores and odds, two connections each, onto the separate `txline/` tape |
 | `finalizer-txline` | `txline` | Long-lived; the finalizer for the `txline/` tape |
@@ -146,7 +145,7 @@ Splices wait for the pointer file, so the targeter must publish first:
 4. Schedule the targeter and the retention sweeps (below).
 
 The default services use `restart: unless-stopped` and are independently
-restartable. A failed Kalshi discovery cannot hold up Polymarket or Limitless:
+restartable. A failed Kalshi discovery cannot hold up Polymarket:
 each splice reads the venue's own targets from the shared generation.
 
 ## Optional feeds
@@ -201,7 +200,7 @@ which is no longer read. See
 [`splices/README.md`](../splices/README.md#several-sockets-one-lane).
 
 **Lane list for the finalizer.** Both finalizer services pass `--expect-lane` for
-`polymarket`, `polymarket_snapshots`, `limitless` and `kalshi`. The list must name
+`polymarket`, `polymarket_snapshots` and `kalshi`. The list must name
 exactly the splices the deployment runs. If the `kalshi` profile is off, remove
 that `--expect-lane` pair from `finalizer` and `finalizer-once` in `compose.yaml`;
 if the `reference` profile is on, add `polymarket_sports` and `polymarket_rtds`.
@@ -282,7 +281,7 @@ reported unmeasurable rather than given a lag of zero.
 
 ```bash
 docker compose ps
-docker compose logs --tail 200 targeter splice-polymarket splice-limitless ingester
+docker compose logs --tail 200 targeter splice-polymarket ingester
 docker compose logs -f splice-polymarket
 docker compose down            # stops services; host data is untouched
 ```

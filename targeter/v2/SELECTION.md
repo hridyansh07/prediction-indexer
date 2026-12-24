@@ -41,7 +41,7 @@ different `strategy_version`.
 | Field | Shipped value |
 |---|---|
 | `sports` | `soccer`, `esports` |
-| `selection.minimum_venues` / `preferred_venues` | 2 / 3 |
+| `selection.minimum_venues` / `preferred_venues` | 2 / 2 |
 | `discovery_horizon_seconds` | 172800 (48 h) |
 | `pre_event_seconds` | 3600: capture starts one hour before activation |
 | `run_interval_seconds` + `subscription_guard_seconds` | 600 + 60: a bundle is admitted once its capture start is within 660 s |
@@ -53,7 +53,7 @@ different `strategy_version`.
 | `continuity_degraded_after_seconds` | 14400 |
 | `continuity_hold_enabled` | true |
 | `maximum_bundles` | 50 |
-| `target_budgets` | kalshi 1000, polymarket 1000, limitless 400 subscription IDs |
+| `target_budgets` | kalshi 1000, polymarket 1000 subscription IDs. A venue without a budget is never contacted: its catalogue is empty, complete and marked `venue_not_captured`. Only `limitless` may be left out, and the shipped file leaves it out |
 | catalogue `polymarket_tags` | `soccer`, `esports` |
 | catalogue `limitless_category_ids` | `[53]` |
 | catalogue `participant_aliases` | empty |

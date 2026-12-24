@@ -14,10 +14,11 @@ from unittest.mock import patch
 
 from analysis.durable_http import HttpRequestError
 from replay.catalog import project_record, projection_sha256
+from targeter.v2.adapters import live_adapters
 from targeter.v2.adapters.clients import durable_client
 from targeter.v2.continuity import ContinuityBundle, ContinuityTarget, TerminalProbe
 from targeter.v2.models import CatalogSnapshot, SUPPORTED_VENUES
-from targeter.v2.registry import load_strategy
+from targeter.v2.registry import StrategyError, load_strategy
 from targeter.v2.run import _continuity_for_run, run_shadow
 from targeter.v2.run_archive import read_run_report
 from tests.test_targeter_v2 import snapshot
@@ -38,6 +39,65 @@ class _Client:
 
     def close(self):
         self.closed = True
+
+
+def three_venue_strategy():
+    return load_strategy(ROOT / "tests/fixtures/targeter_v2_three_venues.json")
+
+
+class UncapturedVenueTests(unittest.TestCase):
+    """A venue the strategy gives no budget is never asked, and never blocks a run."""
+
+    def test_a_venue_without_a_budget_is_not_contacted_and_the_run_is_complete(self) -> None:
+        strategy = load_strategy(ROOT / "configs/targeter_v2.json")
+        self.assertEqual(strategy.target_budgets["limitless"], 0)
+        adapters = live_adapters(strategy)
+        self.assertEqual({adapter.venue for adapter in adapters}, set(SUPPORTED_VENUES))
+        silent = next(adapter for adapter in adapters if adapter.venue == "limitless")
+
+        class Adapter:
+            def __init__(self, venue):
+                self.venue = venue
+
+            def discover(self, _client, *, now):
+                return snapshot(self.venue, f"{self.venue}-event", f"{self.venue}-market")
+
+        clients = []
+
+        def client(*_args, **_kwargs):
+            clients.append(_Client())
+            return clients[-1]
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "targeter.v2.run.durable_client", side_effect=client
+        ):
+            root = Path(directory)
+            result = run_shadow(
+                strategy=strategy, now=NOW, output_root=root / "runs",
+                cache_root=root / "cache",
+                adapters=(Adapter("kalshi"), Adapter("polymarket"), silent),
+                artifact_format="ndjson",
+            )
+            report = json.loads((result.directory / "selection_report.json").read_text())
+        self.assertEqual(sum(item.network_requests for item in clients), 0)
+        self.assertTrue(result.input_complete)
+        summary = next(item for item in report["catalogs"] if item["venue"] == "limitless")
+        self.assertEqual((summary["events"], summary["markets"]), (0, 0))
+        self.assertIn("venue_not_captured", summary["diagnostics"])
+        self.assertEqual(report["selection"]["targets"]["limitless"], [])
+
+    def test_kalshi_and_polymarket_budgets_stay_required(self) -> None:
+        document = json.loads((ROOT / "configs/targeter_v2.json").read_text())
+        for budgets in (
+            {"kalshi": 1}, {"polymarket": 1},
+            {"kalshi": 1, "polymarket": 1, "other": 1},
+            {"kalshi": 1, "polymarket": 1, "limitless": 0},
+        ):
+            with self.subTest(budgets=budgets), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "strategy.json"
+                path.write_text(json.dumps({**document, "target_budgets": budgets}))
+                with self.assertRaises(StrategyError):
+                    load_strategy(path)
 
 
 class DiscoveryConcurrencyTests(unittest.TestCase):
@@ -64,7 +124,7 @@ class DiscoveryConcurrencyTests(unittest.TestCase):
         ):
             root = Path(directory)
             result = run_shadow(
-                strategy=load_strategy(ROOT / "configs/targeter_v2.json"), now=NOW,
+                strategy=three_venue_strategy(), now=NOW,
                 output_root=root / "runs", cache_root=root / "cache",
                 adapters=tuple(Adapter(venue) for venue in SUPPORTED_VENUES),
                 artifact_format="ndjson",
@@ -122,7 +182,7 @@ class DiscoveryConcurrencyTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            strategy = load_strategy(ROOT / "configs/targeter_v2.json")
+            strategy = three_venue_strategy()
             baseline = run_shadow(
                 strategy=strategy, now=NOW,
                 output_root=root / "serial", cache_root=root / "cache",
@@ -166,7 +226,7 @@ class DiscoveryConcurrencyTests(unittest.TestCase):
         ):
             root = Path(directory)
             result = run_shadow(
-                strategy=load_strategy(ROOT / "configs/targeter_v2.json"), now=NOW,
+                strategy=three_venue_strategy(), now=NOW,
                 output_root=root / "runs", cache_root=root / "cache",
                 adapters=tuple(Adapter(venue) for venue in SUPPORTED_VENUES),
             )
@@ -213,7 +273,7 @@ class DiscoveryConcurrencyTests(unittest.TestCase):
             pointer = root / "targeter-v2/current.json"
             pointer.parent.mkdir()
             pointer.write_text("{}")
-            strategy = load_strategy(ROOT / "configs/targeter_v2.json")
+            strategy = three_venue_strategy()
             baseline = _continuity_for_run(
                 live_root=root, strategy=strategy, now=NOW, client=object(),
                 adapters=tuple(Adapter(venue, False) for venue in SUPPORTED_VENUES),

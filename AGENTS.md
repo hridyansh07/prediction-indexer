@@ -126,7 +126,8 @@ These are repository-wide constraints, not stylistic preferences.
 - A series moneyline is the event anchor. Sibling markets expand capture
   surface but never establish an event and never veto healthy siblings merely
   because one sibling is unsupported.
-- Require at least two venues; prefer three. Preserve the configured one-hour
+- Require at least two venues. Limitless is no longer captured, so the shipped
+  strategy names Kalshi and Polymarket only. Preserve the configured one-hour
   pre-activation window and the USD/USDC 25,000 known combined moneyline-volume
   gate unless a new approved spec changes them.
 - Kalshi contract counts are not dollar volume. Only an explicit dollar field
