@@ -20,7 +20,7 @@ Start with [`ARCHITECTURE.md`](ARCHITECTURE.md).
 ## Layout
 
 ```
-splices/             venue adapters: auth, subscribe, reconnect, record verbatim
+splices/             venue adapters: auth, subscribe, reconnect, merge sockets, record verbatim
 targeter/            Targeter v2: discovery, matching, selection, run archive, publication
 ingester/            Rust: sealed segments, ingest store, canonical windows, continuity
 encoder/             the shared Zstandard codec (Python, Rust, Node)

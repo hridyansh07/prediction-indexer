@@ -170,7 +170,7 @@ def _validate_input_binding(pin, descriptor):
     require(
         receipt["receipt_version"] == 2
         and type(receipt["normalized_schema_version"]) is int
-        and receipt["normalized_schema_version"] in (3, 4)
+        and receipt["normalized_schema_version"] in (3, 4, 5)
         and receipt["materializer_version"] == 2,
         "pinned derivative is not source-evidence profile 2",
     )

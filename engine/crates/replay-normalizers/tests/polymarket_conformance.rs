@@ -200,7 +200,7 @@ fn frozen_branch_behavior_corpus() {
                     }
                     other => transcript.extend(
                         format!("{other:?}")
-                            .replace("parser_version: 5", "parser_version: 3")
+                            .replace("parser_version: 6", "parser_version: 3")
                             .bytes(),
                     ),
                 }
@@ -320,7 +320,7 @@ fn reject(value: Normalization) -> canonical_normalizer::ParseReject {
 #[test]
 fn descriptor_binds_every_behavior_variable_and_bundle_version() {
     let default = Normalizer::new(Polymarket::default()).unwrap();
-    assert_eq!(PARSER_VERSION, 5);
+    assert_eq!(PARSER_VERSION, 6);
     let canonical = serde_json::to_vec(&json!({
         "schema_version":1,
         "variables":{
@@ -855,6 +855,33 @@ fn heartbeat_and_process_lifecycle_are_intentional_or_typed() {
     };
     assert_eq!(instruments.len(), 1);
     assert!(*delivers_deltas);
+}
+
+#[test]
+fn lane_controls_end_only_the_books_they_name() {
+    let control = |value: Value| {
+        normalize(&source(
+            &value.to_string(),
+            "process",
+            Value::Null,
+            "control",
+        ))
+    };
+    let SegmentEvent::Control(replay_domain::ControlEvent::BooksEnded { instruments, .. }) =
+        &events(control(
+            json!({"event":"books_ended","asset_ids":["12","7"]}),
+        ))[0]
+    else {
+        panic!("expected ended books")
+    };
+    let names: Vec<_> = instruments.iter().map(|value| value.as_str()).collect();
+    assert_eq!(names, ["polymarket:12", "polymarket:7"]);
+    for value in [
+        json!({"event":"subscription_sent","socket":1,"target_digest":"b","target_count":2}),
+        json!({"event":"socket_opened","socket":1,"sockets":2,"target_digest":"b"}),
+    ] {
+        assert!(matches!(control(value), Normalization::Ignored { .. }));
+    }
 }
 
 #[test]

@@ -54,11 +54,17 @@ These are repository-wide constraints, not stylistic preferences.
 
 ### Capture is irreversible; interpretation is reversible
 
-- A splice records every application delivery verbatim. It does not filter,
-  normalize book messages, apply economic thresholds, or decide whether a
-  frame is interesting.
-- One socket delivery becomes one envelope record. Do not split a vendor batch
-  into interpreted child events at capture time.
+- A splice records what arrives verbatim. It does not filter, normalize book
+  messages, apply economic thresholds, or decide whether a frame is
+  interesting.
+- The one exception is a lane that several sockets fill
+  ([`splices/README.md`](splices/README.md), "Several sockets, one lane"). It
+  leaves out a copy of something it already wrote, and a change to a book it
+  cannot place, and it reads only the venue's own numbering to do so. Both are
+  counted on the tape. A message of a shape it does not recognise is always
+  written. Do not extend this to any other reason for leaving a message out.
+- One socket delivery becomes at most one envelope record. Do not split a vendor
+  batch into interpreted child events at capture time.
 - The splice owns live-network concerns: authentication, subscription,
   reconnect, heartbeat, counters, timestamps, and durable append.
 - The Rust ingester/finalizer stays network-free and venue-payload agnostic. It

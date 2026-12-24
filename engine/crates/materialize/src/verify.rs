@@ -620,9 +620,13 @@ pub(crate) fn decode_receipt_document(
             let (wire, bytes) = decode_canonical_document::<crate::profile1::Receipt>(bytes, path)?;
             Ok((wire.into(), bytes))
         }
-        (2, replay_domain::SEGMENT_SCHEMA_V3 | replay_domain::SEGMENT_SCHEMA_V4, 2) => {
-            decode_canonical_document(bytes, path)
-        }
+        (
+            2,
+            replay_domain::SEGMENT_SCHEMA_V3
+            | replay_domain::SEGMENT_SCHEMA_V4
+            | replay_domain::SEGMENT_SCHEMA_V5,
+            2,
+        ) => decode_canonical_document(bytes, path),
         _ => Err("unsupported derivative receipt/schema/materializer profile".into()),
     }
 }

@@ -307,7 +307,10 @@ including delta quantities, with no rescaling or rounding.
   books and latch the group. Opening a connection or changing a subscription (or
   an epoch change without an opening control) clears old state, and a valid Full
   later in that group may initialize it. Closed/failed connections invalidate and
-  latch the group. `MetadataChanged` is a control observation carrying both target
+  latch the group. `BooksEnded` does the same for the instruments it names and no
+  others, without latching: a Full later in the group initializes them again. Its
+  cause gives the reason, `ConnectionClosed` when no socket could carry the book
+  on and `SubscriptionChanged` when the market was removed. `MetadataChanged` is a control observation carrying both target
   metadata digests and never touches books or revisions.
 - A normalization fault affects only the intersection of its typed impact and the
   plan's source authority (instrument: its planned orientations; unattributed:
@@ -338,7 +341,7 @@ later fault get an `Invalidated` disposition; `NotAuthority` marks observations
 without planned authority. Trades are observations, not mutations. Consumers
 install every transition of a cut before evaluating.
 
-Book/trade observations preserve schema-4 venue_time. Reconstruction never
+Book/trade observations preserve venue_time (schema 4 and later). Reconstruction never
 consults it: order, references, revisions, validity and cut boundaries still use
 canonical evidence. Redis transition operations retain their previous wire
 shape; consumers find venue annotations in the corresponding market_events.

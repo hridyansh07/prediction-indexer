@@ -9,11 +9,12 @@ It does not own what a frame means, whether it is interesting, what a book looks
 like, or whether two markets are the same condition. Those live on the reversible
 side of the tape (`replay/`, `analysis/`).
 
-> **A splice does not filter.** Every application message that arrives becomes
-> exactly one record, verbatim: heartbeats, frames of unrecognised shape, frames
-> for assets that were not asked for. `BaseSplice._emit_frame` takes no
-> predicate, so a venue subclass that wants to drop a message has to work against
-> the base class.
+> **A splice does not filter.** What arrives is recorded verbatim, including
+> heartbeats and frames of unrecognised shape. A lane filled by several sockets
+> leaves out a copy of something it already wrote, and a change to a book it
+> cannot place; see [Several sockets, one lane](#several-sockets-one-lane). Every
+> other lane writes exactly one record for every message, and
+> `BaseSplice._emit_frame` takes no predicate.
 
 A message dropped before anything durable exists can never be reviewed or
 recovered. A venue batch is never split (the frame boundary cannot be recovered
@@ -29,7 +30,8 @@ One process per feed, deliberately: one venue's outage is not everyone's.
 python3 splices/run.py <feed> [--targets PATH] [--spool-root data/spool] \
     [--segment-seconds 1800] [--writer-queue-capacity 20000] \
     [--fsync-interval-seconds 0.25] [--backoff-max-seconds 60] \
-    [--target-poll-seconds 30] [--stop-after-seconds N] [--max-connections N]
+    [--target-poll-seconds 30] [--stop-after-seconds N] [--max-connections N] \
+    [--sockets 2] [--snapshot-max-age-seconds 600]     # kalshi and polymarket only
 ```
 
 `--stop-after-seconds` takes the identical code path as a long run. SIGINT and
@@ -59,11 +61,10 @@ lane would interleave two counters.
 **Kalshi** credentials are `KALSHI_API_KEY_ID` (alias `KALSHI_API_KEY`) plus
 `KALSHI_PRIVATE_KEY_PATH` or `KALSHI_PRIVATE_KEY_PEM`; see `.env.example`.
 `run.py` checks them before connecting, so a missing key prints setup text rather
-than a 401 inside a reconnect loop. One subscription covers the whole ladder
-because Kalshi's `seq` is per subscription: splitting it would give N independent
-sequences and discard the only venue-provable continuity. `--snapshot-max-age-seconds`
-(default 0, disabled) enables a poller that asks for a fresh orderbook snapshot
-for markets idle that long; enabling it is a per-deployment decision.
+than a 401 inside a reconnect loop. Each socket carries one subscription for the
+whole market list because Kalshi's `seq` is per subscription: splitting it would
+give N independent sequences to check. Markets are added, removed and asked for
+again with `update_subscription`.
 
 **Polymarket** subscribes in chunks of at most 250 assets: the first in the
 `market` frame, the rest as `{"operation": "subscribe"}` messages about a
@@ -71,18 +72,61 @@ second apart, jittered by 25% (`SUBSCRIBE_*` in `splices/polymarket/splice.py`).
 A probe on 2026-12-19 found the venue's limit is per message, not per socket:
 one frame of 700 assets got a `book` for 99.6% of them, one of 800 or more for
 under 1%, silently, while 4,000 assets in 250-asset chunks on one socket got
-99.6%. The connection loop sends the later chunks between receives
-(`continue_subscription`), so arriving snapshots are read and stamped on time,
-and `subscription_sent` is written once, after the last chunk.
+99.6%. The later chunks go out between receives (`flush`), so arriving snapshots
+are read and stamped on time, and `subscription_sent` is written once per socket,
+after its last chunk. Markets added later are sent the same way.
 
 Fidelity differs by venue and travels with the data (`delivers_deltas` on every
 `connection_opened`):
 
 | Venue | Cursor | Detects a dropped message? |
 |---|---|---|
-| Polymarket market channel | `unsequenced`; every `price_change` entry carries a book `hash` usable by analysis for checksum reconciliation | No sequence exists |
+| Polymarket market channel | `unsequenced`; the splice checks the per-market `epoch` and `seq` while merging | Yes, at capture: a hole ends the book on the tape (`books_ended`) unless the other socket has it |
 | Limitless | `snapshot.last_update_id` from `version` (else `snapshot.source_time_ms`, else `unsequenced`) | No: monotonic per market but sparse and overlapping across markets; orders and dates a book, so a stale book is detectable, a missing one leaves no hole |
-| Kalshi | `update_range` from `seq`; non-sequenced messages fall back to `unsequenced` | Yes, the only venue where a dropped message is provable |
+| Kalshi | `unsequenced`; `seq` numbers one socket's messages, so the splice checks it per socket before merging | Yes, at capture: a jump in `seq` replaces that socket |
+
+A Kalshi tape written before the lane was merged carries `update_range` cursors
+from `seq`. The ingester and replay still read them.
+
+## Several sockets, one lane
+
+The Kalshi and Polymarket lanes are filled by two sockets (`--sockets`), opened
+ten seconds apart. Both carry every market. `splices/common/merge.py` decides
+which copy of each update is written, and `splices/common/merged.py` runs the
+sockets. The tape holds each update once and reads as one connection.
+
+**How a repeat is recognised**
+
+| Message | Told apart by |
+|---|---|
+| Polymarket `book`, `price_change` | the market's `epoch` and `seq`, which go up by exactly one per change |
+| Kalshi `orderbook_snapshot`, `orderbook_delta` | the market's `clock`, and the delta's place among those with the same clock |
+| Kalshi `trade` | `trade_id` |
+| Kalshi `ticker` | not comparable, so only the first open socket's copies are written |
+| Polymarket trades and everything else about a market | the whole message, counted per socket, so two real messages that are alike are both kept |
+| Any other shape, `PONG`, replies to commands | never compared, always written |
+
+A Polymarket `price_change` batch in which only some entries are new is written
+with just those, each the venue's exact text. No other payload is altered.
+
+**What is left out**, counted per socket in `socket_report`: `repeats`, and
+`early` changes, which are for a market whose book this socket has not been sent
+yet (they cannot be placed, and the book that follows includes them).
+
+**When a socket is replaced:** the connection drops, a Kalshi `seq` jumps, three
+heartbeats go unanswered, a subscription is never acknowledged, or it has had no
+market data for 15 seconds while the other one did. The other socket carries on,
+and the lane keeps its `connection_epoch`. It ends only when no socket is left.
+
+**When a book ends on the tape:** if no remaining socket can carry a market on
+from where the tape is, `books_ended` names it. Replay stops using that book and
+no other, and the splice asks for a new one at once.
+
+**Target changes** are applied on the open sockets and written as
+`subscription_updated`. They do not reconnect. Because of that nothing else would
+ever send a quiet market's book a second time, so the splice asks for one when
+the last on the tape is older than `--snapshot-max-age-seconds` (default 600, 0
+disables). A venue that refuses such a request only makes the splice pause asking.
 
 ## Interface
 
@@ -91,14 +135,19 @@ class BaseSplice:
     venue; record_prefix; frame_stream; delivers_deltas
     def open_connection(self) -> AsyncContextManager[Transport]
     async def send_subscription(self, transport, targets)
-    def subscription_pending(self) -> bool               # default: False
-    async def continue_subscription(self, transport, now)  # default: none
     async def send_heartbeat(self, transport)            # default: none
-    async def request_stale_snapshots(self, transport, targets)  # default: none
     async def after_frame(self, transport, message)      # runs after the write
     def stream_for(self, message) -> str                 # default: frame_stream
     def frame_cursor(self, counter, message) -> dict | None
     def connection_detail(self, targets) -> dict
+
+class MergedSplice(BaseSplice):                          # Kalshi, Polymarket
+    dense_positions; refresh_interrupts_book
+    def merge_frame(self, socket, text) -> tuple[str, str] | None  # (stream, payload)
+    async def subscribe(self, transport, socket, assets)
+    async def change_subscription(self, transport, socket, added, removed) -> bool
+    async def request_books(self, transport, socket, assets) -> bool
+    async def flush(self, transport, socket, now)        # default: none
 ```
 
 `Transport` is pull-based (`send` / `recv` / async context manager); venues that
@@ -110,7 +159,9 @@ so it cannot become a filter.
 
 One epoch per connection, identified by a fresh UUID; `local_counter` restarts at
 1. Carrying an epoch across a reconnect would let a delta on the new socket fold
-onto a book from the old one. Reconnect backoff is exponential with jitter.
+onto a book from the old one. A merged lane has one epoch for as long as any of
+its sockets is open, because the merge proves that each change follows the book
+before it. Reconnect backoff is exponential with jitter.
 
 Lifecycle and faults are written into the same tape as the frames they explain, as
 `stream: process` records whose payload is `{"event": ..., ...}`:
@@ -118,11 +169,17 @@ Lifecycle and faults are written into the same tape as the frames they explain, 
 | Event | Kind | When |
 |---|---|---|
 | `connection_opened` | control | after connect; carries target and metadata digests, asset ids, `clock_scope`, `delivers_deltas`, fsync interval, repaired bytes |
-| `subscription_sent` | control | after the subscribe message (after the last one when the subscription is chunked) |
+| `subscription_sent` | control | after the subscribe message (after the last one when the subscription is chunked); a merged lane adds `socket` |
 | `subscription_changed` | control | targets digest moved; carries added/removed, then reconnects |
+| `subscription_updated` | control | merged lanes: the same, applied without reconnecting |
+| `books_ended` | control | merged lanes: `asset_ids` whose books no socket can carry on |
+| `books_requested` | control | merged lanes: books asked for again, with `reason` `missing` or `old` |
+| `socket_opened` | control | merged lanes: one of the sockets opened |
+| `socket_closed` | control or fault | merged lanes: one of them closed; a fault when it failed, with the error |
+| `socket_report` | control | merged lanes, every minute and at close: `frames`, `written`, `trimmed`, `repeats`, `early`, `holes` so far |
 | `target_metadata_changed` | control | catalogue metadata moved while the asset subscription did not; no reconnect |
 | `connection_closing` | control | time limit or cancellation |
-| `connection_failed` | fault | exception; type, truncated message, seconds open |
+| `connection_failed` | fault | exception; type, truncated message, seconds open (merged lanes write `socket_closed`) |
 | `connection_closed` | control | always, in `finally` |
 | `targets_unreadable` | fault | targets file broke while connected |
 | `frame_not_utf8` | fault | binary frame that would not decode (recorded with replacement characters) |
@@ -216,7 +273,7 @@ rejected.
 | Field | Whose | Scope | Answers |
 |---|---|---|---|
 | `delivery_index` | ours | one lane's whole lifetime, dense, survives restarts | in what order did this lane see things |
-| `local_counter` | ours | one connection, dense, resets on reconnect | where in this connection |
+| `local_counter` | ours | one epoch, dense, starts again with the next | where in this connection |
 | `source_cursor` | the venue's | whatever the venue offers, often nothing | what the venue claimed about its own continuity |
 
 Replay orders by the first two plus `visible_ns`; the venue cursor is evidence
@@ -233,11 +290,11 @@ about the venue, never an ordering.
 | `monotonic_ns` | uint | v2 only; `CLOCK_MONOTONIC` ns |
 | `venue` | enum | `polymarket` `kalshi` `limitless` `internal` |
 | `stream` | enum | `public_book` `public_snapshot` `public_trade` `public_quote` `reference_event` `process` |
-| `connection_epoch` | string | same rules as `record_id`; new UUID per connection |
+| `connection_epoch` | string | same rules as `record_id`; new UUID per connection, or per run of overlapping sockets in a merged lane |
 | `local_counter` | uint | dense from 1 within the epoch |
 | `source_cursor` | object or null | always present; `null` is legal, absence is not |
 | `kind` | enum | `venue_frame` `control` `fault` |
-| `raw_payload` | string | the frame verbatim as a JSON string, never parsed structure |
+| `raw_payload` | string | the frame verbatim as a JSON string, never parsed structure (a partly repeated Polymarket batch keeps only its new entries) |
 
 `control` exists so a clean connect is not filed under `fault`. The venue, stream
 and kind vocabularies are asserted equal to the Rust `wire_enum!` declarations by
@@ -258,10 +315,10 @@ feed owns its delivery latency.
 Consumers must not assume `last_update_id` is dense.
 
 > **A cursor records what the venue asserted, never what the splice inferred.**
-> Kalshi sends one `seq` per message, so the splice emits
-> `{first: seq, last: seq, previous_last: seq - 1}`: the venue's own claim about
-> its predecessor. Deriving `previous_last` from the last value the splice saw
-> would label every jump continuous by construction and destroy the signal.
+> That is why a merged lane writes `unsequenced` even for Kalshi: its `seq`
+> numbers one socket's messages, and a tape made from two with the repeats taken
+> out would show gaps that never happened. The splice checks `seq` on each socket
+> itself, and what it finds is on the tape as `socket_closed` and `books_ended`.
 
 ## Why a file and not a socket
 
@@ -275,5 +332,6 @@ The file is the protocol.
 
 `tests/test_envelope.py`, `test_capture_clock.py`, `test_segment.py`,
 `test_spool.py`, `test_writer_queue.py`, `test_sealed_capture_failure_proofs.py`,
-and `test_polymarket_splice.py` / `test_kalshi_splice.py` (offline, scripted
-sockets).
+`test_merge.py` (the merge rules, including random interleavings of two sockets),
+`test_merged_splice.py` (the lane), and `test_polymarket_splice.py` /
+`test_kalshi_splice.py` (offline, scripted sockets).

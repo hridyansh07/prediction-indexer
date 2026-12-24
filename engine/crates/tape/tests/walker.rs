@@ -1098,7 +1098,7 @@ fn input_filter_rejects_unplanned_malformed_headers_json_and_selection() {
             "invalid normalized event",
         ),
         (
-            "\"schema_version\":4",
+            "\"schema_version\":5",
             "\"schema_version\":99",
             "invalid normalized event",
         ),
@@ -1485,14 +1485,14 @@ fn rehashed_semantic_corruption_poisons_before_completion() {
                     text.replacen("\"visible_tie_group\":5", "\"visible_tie_group\":null", 2)
                 }
                 "tie_wrong" => text.replace("\"visible_tie_group\":5", "\"visible_tie_group\":4"),
-                "version" => text.replace("\"schema_version\":4", "\"schema_version\":99"),
+                "version" => text.replace("\"schema_version\":5", "\"schema_version\":99"),
                 "continuity" => text.replace(
                     "\"continuity\":\"continuous\"",
                     "\"continuity\":\"guessed\"",
                 ),
                 "unknown_field" => text.replacen(
-                    "{\"schema_version\":4",
-                    "{\"unknown\":true,\"schema_version\":4",
+                    "{\"schema_version\":5",
+                    "{\"unknown\":true,\"schema_version\":5",
                     1,
                 ),
                 _ => unreachable!(),
@@ -1654,7 +1654,7 @@ fn distinct_bundle_versions_keep_old_pins_readable_and_unknown_profiles_fail() {
         let original = fs::read(&path).unwrap();
         let text = String::from_utf8(original.clone()).unwrap();
         let value = if field == "normalized_schema_version" {
-            4
+            5
         } else {
             2
         };

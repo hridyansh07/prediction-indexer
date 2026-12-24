@@ -104,7 +104,9 @@ pub(crate) fn classify_event(line: &[u8], scope: &ScopeFilter) -> Option<Scanned
     let version = u16::try_from(s.number()?).ok()?;
     if !matches!(
         version,
-        replay_domain::SEGMENT_SCHEMA_V3 | replay_domain::SEGMENT_SCHEMA_V4
+        replay_domain::SEGMENT_SCHEMA_V3
+            | replay_domain::SEGMENT_SCHEMA_V4
+            | replay_domain::SEGMENT_SCHEMA_V5
     ) {
         return None;
     }
@@ -193,6 +195,7 @@ pub(crate) fn classify_event(line: &[u8], scope: &ScopeFilter) -> Option<Scanned
                 | b"connection_failed"
                 | b"subscription_changed"
                 | b"metadata_changed"
+                | b"books_ended"
         ) || !control[kind_end..].starts_with(b"\",\"value\":{")
         {
             return None;

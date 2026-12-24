@@ -171,10 +171,15 @@ docker compose logs -f splice-kalshi
 ```
 
 Compose mounts the key read-only at `/run/secrets/kalshi-private-key.pem`; the
-bind does not create a missing host path. `KALSHI_SNAPSHOT_MAX_AGE_SECONDS`
-(default `0`, disabled) enables the splice's snapshot poller; see
-[`splices/README.md`](../splices/README.md) before turning it on, because a
-rejected command that drops the capture connection costs tape.
+bind does not create a missing host path.
+
+**Sockets per lane.** The Kalshi and Polymarket splices each open
+`CAPTURE_SOCKETS` connections (default `2`) and write every update once, so a
+second connection costs network and not storage. `SNAPSHOT_MAX_AGE_SECONDS`
+(default `600`, `0` disables) is how old a market's last book on the tape may get
+before the splice asks for another. It replaces `KALSHI_SNAPSHOT_MAX_AGE_SECONDS`,
+which is no longer read. See
+[`splices/README.md`](../splices/README.md#several-sockets-one-lane).
 
 **Lane list for the finalizer.** Both finalizer services pass `--expect-lane` for
 `polymarket`, `polymarket_snapshots`, `limitless` and `kalshi`. The list must name

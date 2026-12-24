@@ -231,6 +231,12 @@ pub(crate) fn normalize_process(
     if !matches!(envelope.kind, RecordKind::Control | RecordKind::Fault) {
         return Err("unexpected_record_kind");
     }
+    if let Some(control) = crate::lane::lane_control("polymarket", value) {
+        return Ok(match control? {
+            Some(event) => ProcessOutcome::Event(SegmentEvent::Control(event)),
+            None => ProcessOutcome::Ignored("lane_control"),
+        });
+    }
     let object = value.as_object().ok_or("control_not_object")?;
     let event = object
         .get("event")
@@ -370,7 +376,13 @@ pub(crate) fn normalize_process(
             )))
         }
         "subscription_sent" => {
-            process_fields(object, &["event", "target_digest", "target_count"])?;
+            process_fields(
+                object,
+                &["event", "target_digest", "target_count", "socket"],
+            )?;
+            if object.contains_key("socket") {
+                required_u64(object, "socket")?;
+            }
             required_text(object, "target_digest")?;
             required_u64(object, "target_count")?;
             Ok(ProcessOutcome::Ignored("subscription_sent"))

@@ -578,6 +578,20 @@ impl RiskEngine {
                             true,
                         );
                     }
+                    // Only these books. The connection goes on, so the others stay
+                    // usable and a new snapshot is all these need.
+                    SegmentEvent::Control(ControlEvent::BooksEnded { instruments, cause }) => {
+                        let keys: Vec<_> = relevant
+                            .iter()
+                            .filter(|key| instruments.contains(&key.instrument))
+                            .cloned()
+                            .collect();
+                        let reason = match cause {
+                            BooksEndedCause::ConnectionLost => Reason::ConnectionClosed,
+                            BooksEndedCause::Unsubscribed => Reason::SubscriptionChanged,
+                        };
+                        invalidate(&mut staged, &self.books, &keys, reason, false);
+                    }
                     SegmentEvent::Control(control) if !relevant.is_empty() => {
                         let (reason, latch) = match control {
                             ControlEvent::ConnectionOpened { .. } => {
@@ -592,7 +606,8 @@ impl RiskEngine {
                             ControlEvent::SubscriptionChanged { .. } => {
                                 (Reason::SubscriptionChanged, false)
                             }
-                            ControlEvent::MetadataChanged { .. } => continue,
+                            ControlEvent::MetadataChanged { .. }
+                            | ControlEvent::BooksEnded { .. } => continue,
                         };
                         invalidate(&mut staged, &self.books, relevant, reason, latch);
                     }

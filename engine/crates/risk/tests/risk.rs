@@ -616,6 +616,62 @@ fn all_continuity_classes_and_control_classes() {
     }
 }
 
+/// A lane keeps its connection while single books on it end. Each of those needs a
+/// new snapshot, and a change to one before that must not bring it back.
+#[test]
+fn ended_books_need_a_snapshot_and_every_other_book_goes_on() {
+    for (cause, reason) in [
+        (BooksEndedCause::ConnectionLost, Reason::ConnectionClosed),
+        (BooksEndedCause::Unsubscribed, Reason::SubscriptionChanged),
+    ] {
+        let ended = SegmentEvent::Control(ControlEvent::BooksEnded {
+            instruments: vec![id("kalshi:A"), id("kalshi:NEVER-PLANNED")],
+            cause,
+        });
+        let f = Fixture::new(
+            0,
+            100,
+            1,
+            vec![
+                row(
+                    "x",
+                    1,
+                    vec![
+                        full("kalshi:A", &[(37, 11)], &[]),
+                        full("kalshi:B", &[(37, 7)], &[]),
+                    ],
+                ),
+                row("x", 2, vec![ended]),
+                row(
+                    "x",
+                    3,
+                    vec![delta("kalshi:B", 37, LevelChange::Increase(qty(1)))],
+                ),
+                row(
+                    "x",
+                    4,
+                    vec![delta("kalshi:A", 37, LevelChange::Increase(qty(1)))],
+                ),
+                row("x", 5, vec![full("kalshi:A", &[(37, 3)], &[])]),
+            ],
+            |_| {},
+        );
+        let c = collect(open(&f, vec![plan("kalshi:A", "x"), plan("kalshi:B", "x")]));
+        assert_eq!(c[2].book_transitions().len(), 1, "only the named book");
+        assert_eq!(c[2].book_transitions()[0].key, key("kalshi:A"));
+        assert_eq!(
+            c[2].book_transitions()[0].decision,
+            Decision::Invalidation(reason)
+        );
+        assert_eq!(bid(&c[3], "kalshi:B", 37), 8);
+        assert_ne!(
+            c[4].book_transitions()[0].view.validity(),
+            &Validity::Usable
+        );
+        assert_eq!(bid(&c[5], "kalshi:A", 37), 3);
+    }
+}
+
 #[test]
 fn metadata_changes_are_observed_without_changing_book_state() {
     let f = Fixture::new(

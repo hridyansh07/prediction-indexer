@@ -94,13 +94,13 @@ resets only its key.
 - Limitless full books replace, never merge, and retain original ordering and
   provenance.
 
-Normalizer bundles: `prediction-indexer/kalshi-normalizer/v7`,
-`polymarket-normalizer/v5`, `limitless-normalizer/v3` (parser versions in each
+Normalizer bundles: `prediction-indexer/kalshi-normalizer/v8`,
+`polymarket-normalizer/v6`, `limitless-normalizer/v3` (parser versions in each
 module's `mod.rs`).
 
 ## Closed event contract
 
-`SegmentRecord` writer schema version 4 owns `EventHeader`, `EventAddress`, complete
+`SegmentRecord` writer schema version 5 owns `EventHeader`, `EventAddress`, complete
 canonical provenance and a closed `SegmentEvent`. Book events use validated
 constructors, bid-descending/ask-ascending ordering, one scale per full book,
 positive quantities, conditional-market prices and no duplicate prices.
@@ -123,9 +123,11 @@ Newly discovered inconsistent, unparseable or unrepresentable annotations emit
 stable diagnostics to stderr for manual review and omit the affected timestamp;
 valid book/trade events remain accepted. Existing wire-shape rejection rules
 and REST cursor checks remain strict. No clock is inferred or substituted.
-Readers accept closed schema 3 and 4. Schema-3 records preserve their exact
-original serialization without venue_time; schema 4 requires the explicit
-null/object field. Each record's version must agree with its manifest.
+Readers accept closed schema 3, 4 and 5. Schema-3 records preserve their exact
+original serialization without venue_time; schemas 4 and 5 require the explicit
+null/object field. Schema 5 adds the `BooksEnded` control event and changes
+nothing else, and a record of an older version that carries one is rejected.
+Each record's version must agree with its manifest.
 Annotations never affect receipt clocks, event order/indexes, atomic groups,
 Risk validity, book state, revisions or cut boundaries.
 
@@ -211,7 +213,7 @@ digest and effective interval, event/reject serialization versions and
 materializer version. There is no mutable `latest`; corrected versions coexist
 under new addresses.
 
-**Current writer profile 2**: normalized schema 4, receipt/manifest/materializer
+**Current writer profile 2**: normalized schema 5, receipt/manifest/materializer
 version 2, event/reject serialization 1, reject record 1. The source projection
 embeds the exact UTF-8 canonical receipt document (its bytes must match the
 source SHA-256 and length) and its independently checked coverage:
@@ -229,8 +231,9 @@ before conversion, and its original address algorithm; it never invents
 coverage or epoch fields. Address verification uses the receipt's recorded
 versions, never current writer constants. Unknown profile tuples and
 experimental schemas 1/2 are unsupported; there is no migration or readdressing.
-Profile-2 readers also accept existing normalized schema-3 derivatives. New
-normalizer identities and schema-4 addresses coexist with those old pins;
+Profile-2 readers also accept existing normalized schema-3 and schema-4
+derivatives. New normalizer identities and schema-5 addresses coexist with those
+old pins;
 receipt/manifest fields and commit ordering are unchanged.
 
 All NDJSON files use the shared level-3, checksummed, one-frame Zstandard codec

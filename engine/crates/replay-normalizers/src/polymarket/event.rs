@@ -452,7 +452,7 @@ fn millisecond_time(ms: u64, kind: EventKind) -> Option<VenueTime> {
                 .expect("validated millisecond annotation"),
         ),
         None => {
-            eprintln!("polymarket-normalizer/v5: diagnostic=event_time_overflow");
+            eprintln!("polymarket-normalizer/v6: diagnostic=event_time_overflow");
             None
         }
     }

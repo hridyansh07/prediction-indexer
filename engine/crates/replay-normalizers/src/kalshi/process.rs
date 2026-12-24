@@ -39,6 +39,8 @@ enum ProcessControl {
     SubscriptionSent {
         target_digest: String,
         target_count: u64,
+        /// Which of the lane's sockets, where it has several.
+        socket: Option<u64>,
     },
     ConnectionClosing {
         reason: String,
@@ -113,6 +115,12 @@ pub(crate) fn normalize_process(
 ) -> Result<ProcessOutcome, &'static str> {
     if !matches!(envelope.kind, RecordKind::Control | RecordKind::Fault) {
         return Err("unexpected_record_kind");
+    }
+    if let Some(control) = crate::lane::lane_control("kalshi", value) {
+        return Ok(match control? {
+            Some(event) => ProcessOutcome::Event(SegmentEvent::Control(event)),
+            None => ProcessOutcome::Ignored("lane_control"),
+        });
     }
     let control = ProcessControl::deserialize(value)
         .map_err(|error| classify_decode_error(&error.to_string()))?;
@@ -251,9 +259,10 @@ pub(crate) fn normalize_process(
         ProcessControl::SubscriptionSent {
             target_digest,
             target_count,
+            socket,
         } => {
             validate_text(&target_digest)?;
-            let _ = target_count;
+            let _ = (target_count, socket);
             Ok(ProcessOutcome::Ignored("subscription_sent"))
         }
         ProcessControl::ConnectionClosing { reason } => {

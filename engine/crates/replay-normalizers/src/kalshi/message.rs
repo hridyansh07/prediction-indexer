@@ -53,7 +53,7 @@ pub(crate) fn normalize_message(
         super::time::extract(kind, object.get("msg").and_then(Value::as_object), sent_ms);
     for code in annotation.diagnostics {
         eprintln!(
-            "kalshi-normalizer/v7: delivery_index={} message_type={kind} diagnostic={code}",
+            "kalshi-normalizer/v8: delivery_index={} message_type={kind} diagnostic={code}",
             envelope.delivery_index
         );
     }
@@ -343,6 +343,9 @@ fn sequence(
             last,
             previous_last,
         }) if first == seq && last == seq && previous_last == seq - 1 => Ok(()),
+        // A lane filled by several sockets. `seq` numbers one socket's messages, so
+        // the lane checks it at capture and does not pass it on as the tape's.
+        Some(SourceCursor::Unsequenced { .. }) => Ok(()),
         _ => Err(Failure::new("sequence_cursor_mismatch")),
     }
 }
