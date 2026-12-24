@@ -144,6 +144,24 @@ def market(
     )
 
 
+def kalshi_fixture(path: str, home: str, away: str, *event_tickers: str) -> dict[str, Any]:
+    """The milestone and structured targets behind one Kalshi soccer fixture."""
+    if path == "/milestones":
+        return {
+            "milestones": [{
+                "id": "milestone", "start_date": START.isoformat(),
+                "details": {"home_team_id": "home", "away_team_id": "away", "tie_id": "tie"},
+                "primary_event_tickers": list(event_tickers),
+            }],
+            "cursor": "",
+        }
+    assert path == "/structured_targets", path
+    return {"structured_targets": [
+        {"id": identifier, "name": name, "details": {"gender": "male"}}
+        for identifier, name in (("home", home), ("away", away))
+    ]}
+
+
 def snapshot(venue: str, event_id: str, market_id: str, **kwargs) -> CatalogSnapshot:
     item = event(venue, event_id, participants=kwargs.pop("participants", ("Arsenal", "Chelsea")))
     return CatalogSnapshot(venue, (item,), (market(venue, market_id, event_id, **kwargs),))
@@ -438,15 +456,17 @@ class AdapterContractTests(unittest.TestCase):
                         "title": "Soccer Match Winner", "tags": ["Soccer", "Premier League"],
                     }]
                 }
-            self.assertEqual(path, "/events")
+            if path != "/events":
+                return kalshi_fixture(path, "Arsenal", "Chelsea", "K-ARS-CHE")
             self.assertTrue(params["with_nested_markets"])
             return {
                 "events": [{
                     "event_ticker": "K-ARS-CHE", "series_ticker": "KXSOCCERML",
                     "title": "Arsenal vs Chelsea",
-                    "strike_date": START.isoformat(),
+                    "product_metadata": {"competition_scope": "Game"},
                     "markets": [{
                         "ticker": "K-ARS", "title": "Will Arsenal win?",
+                        "custom_strike": {"soccer_team": "home"},
                         "yes_sub_title": "Arsenal", "no_sub_title": "Not Arsenal",
                         "status": "active", "rules_primary": "Arsenal must win in regulation time only.",
                         "created_time": (NOW - timedelta(days=2)).isoformat(),
@@ -457,7 +477,10 @@ class AdapterContractTests(unittest.TestCase):
                         "volume_fp": "1000000.00", "last_price_dollars": "0.6400",
                         "notional_value_dollars": "1.0000",
                         "liquidity_dollars": "0.0000",
-                    }],
+                    }, *(
+                        {"ticker": f"K-{side}", "status": "active", "custom_strike": {"soccer_team": side}}
+                        for side in ("away", "tie")
+                    )],
                 }],
                 "cursor": "",
             }
@@ -486,27 +509,35 @@ class AdapterContractTests(unittest.TestCase):
                         },
                     ]
                 }
-            self.assertEqual(path, "/events")
+            if path != "/events":
+                return kalshi_fixture(
+                    path, "Mjallby", "Slovan Bratislava",
+                    "KXUCLGAME-26AUG04MJASLO", "KXUCLSPREAD-26AUG04MJASLO",
+                )
             return {
                 "events": [
                     {
                         "event_ticker": "KXUCLGAME-26AUG04MJASLO",
                         "series_ticker": "KXUCLGAME",
                         "title": "Mjallby vs Slovan Bratislava",
-                        "strike_date": START.isoformat(),
-                        "markets": [{
-                            "ticker": "KXUCLGAME-MJA", "title": "Will Mjallby win?",
-                            "yes_sub_title": "Mjallby", "status": "active",
-                        }],
+                        "product_metadata": {"competition_scope": "Game"},
+                        "markets": [
+                            {
+                                "ticker": f"KXUCLGAME-{label}", "yes_sub_title": label,
+                                "custom_strike": {"soccer_team": side}, "status": "active",
+                            }
+                            for label, side in (("Mjallby", "home"), ("Slovan Bratislava", "away"), ("Tie", "tie"))
+                        ],
                     },
                     {
                         "event_ticker": "KXUCLSPREAD-26AUG04MJASLO",
                         "series_ticker": "KXUCLSPREAD",
                         "title": "Mjallby vs Slovan Bratislava: Spread",
-                        "strike_date": START.isoformat(),
+                        "product_metadata": {"competition_scope": "Spread"},
                         "markets": [{
-                            "ticker": "KXUCLSPREAD-MJA15", "title": "Mjallby (-1.5)",
-                            "yes_sub_title": "Mjallby -1.5", "status": "active",
+                            "ticker": "KXUCLSPREAD-MJA2", "yes_sub_title": "Mjallby wins by more than 1.5 goals",
+                            "strike_type": "greater", "floor_strike": 1.5,
+                            "custom_strike": {"soccer_team": "home"}, "status": "active",
                         }],
                     },
                 ],
@@ -523,16 +554,15 @@ class AdapterContractTests(unittest.TestCase):
             {"soccer.moneyline_3way", "soccer.spread"},
         )
 
-    def test_kalshi_non_fulltime_soccer_series_are_not_registered_as_fulltime(self) -> None:
-        for title in (
-            "Champions League First Half Winner",
-            "Champions League First Half Spread",
-            "Champions League Correct Score after Extra Time",
+    def test_kalshi_non_fulltime_soccer_products_are_not_registered_as_fulltime(self) -> None:
+        for scope in (
+            "1st Half Winner", "1st Half Spread", "2nd Half Winner", "1st Half Correct Score",
+            "Team Total", "Total Corners", "To Advance", "Future", None,
         ):
-            with self.subTest(title=title):
+            with self.subTest(scope=scope):
                 self.assertIsNone(
                     self.registry.classify(
-                        "kalshi", "soccer", {"series_title": title}
+                        "kalshi", "soccer", {"competition_scope": scope}
                     )
                 )
 

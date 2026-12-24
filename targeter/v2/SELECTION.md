@@ -83,9 +83,9 @@ The catalogue's `market_classes` maps vendor product shapes to a canonical class
 and settlement scope. The shipped classes are `soccer.moneyline_3way`,
 `soccer.spread`, `soccer.total_goals`, `soccer.both_teams_to_score`,
 `soccer.correct_score`, `esports.series_moneyline`, `esports.map_winner`,
-`esports.total_maps` and `esports.map_handicap`. Soccer patterns reject
-first-half, second-half, extra-time, penalty and corners products from the
-regulation-fulltime classes. Adding or changing a reusable venue product is a
+`esports.total_maps` and `esports.map_handicap`. Kalshi soccer patterns name
+the exact full-time `competition_scope` values, so half, corner, team-total and
+to-advance products match no class. Adding or changing a reusable venue product is a
 catalogue edit plus a small adapter-shape test; it never needs an event-specific
 parser or fixture.
 
@@ -130,11 +130,12 @@ order. Malformed response shapes and repeated pagination cursors are fatal for
 that venue. Injecting a client into `run_shadow` retains serial discovery for
 offline/debug callers.
 
-**Kalshi.** Reads the Sports series catalogue, classifies series through the
-registry, then pages open events once with nested markets (`status=open`,
-`min_close_ts` = now minus post-start retention) and keeps only events whose
-`series_ticker` matched. Activation precedence is `strike_date`, then nested
-`occurrence_datetime`, `expected_expiration_time`, `close_time`. Subscribes by
+**Kalshi.** Reads the Sports series catalogue, keeps the configured esports
+and league series and every soccer series, then pages open events once with
+nested markets (`status=open`, `min_close_ts` = now minus post-start retention).
+Esports activation precedence is `strike_date`, then nested
+`occurrence_datetime`, `expected_expiration_time`, `close_time`; league and
+soccer events take their start from `/milestones` (below). Subscribes by
 ticker. Kalshi publishes `volume_fp` as a contract count; the adapter sets
 `volume_total_usd` to `volume_fp * last_price_dollars` when both are present
 (otherwise unknown). That is an estimate of dollars traded, not an explicit
@@ -227,6 +228,33 @@ activation evidence through one anchored `originally scheduled for <Month> <d>,
 explicit `EDT`/`EST` must match the date's offset); all clauses in an event
 must agree, otherwise `conflicting_rule_times` and no rule evidence. Rule
 evidence never overwrites structured time.
+
+## Kalshi soccer fixtures
+
+Kalshi's events catalogue has no kickoff and shortens team names, so a soccer
+event is read from Kalshi's structured records instead of its text:
+
+- **Kickoff** is the `start_date` of the one `/milestones` record that lists
+  the event. `occurrence_datetime` repeats the expected expiration, three to
+  four hours after kickoff, and is never read.
+- **Teams** are the milestone's `home_team_id` and `away_team_id`, named by the
+  official `name` of their `/structured_targets` records. Kalshi lists women's
+  teams under the club's name and marks them only in `gender`, so a female
+  team's name gets a `Women` suffix unless it already says so; it can then
+  never match the men's side.
+- **Product** is `product_metadata.competition_scope`.
+- **Claims** come from `custom_strike` and `floor_strike`, not label text:
+  "Leeds wins 1-0" puts the winner's goals first even when Leeds is away, and
+  club names carry digits. A spread is stored as a negative handicap, and a
+  moneyline must hold exactly home, away and draw.
+
+An event these records leave open is skipped with a warning
+(`soccer_milestone_missing`, `_ambiguous` or `_without_start`,
+`soccer_team_unresolved`, `soccer_moneyline_not_three_way`,
+`soccer_competition_scope_missing`) and does not make the catalogue incomplete.
+Matching still needs equal canonical names: a club whose official Kalshi name
+differs from the other venue's (`Celtic Glasgow` / `Celtic FC`) stays unmatched
+until `participant_aliases` maps it.
 
 ## Points-game leagues
 
