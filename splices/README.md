@@ -251,6 +251,19 @@ writer thread) and `splices/common/segment.py` (one file and its seal).
   the record is still preserved, and the segment is sealed
   `visible_clock_regression`. At restart the first new `visible_ns` is checked
   against the previous run's last.
+- **Arrival.** `visible_ns` is read once our process has woken, decrypted and parsed the
+  message. On Linux the Kalshi and Polymarket WebSocket lanes also record when the
+  machine received it: `hardware_ns` by the network card's clock, `kernel_ns` by the
+  system clock ([`common/arrival.py`](common/arrival.py)). Either may be null, and a
+  message with neither is written as a v2 record. `--packet-timestamps off` stops it.
+  - The kernel answers per read of the TCP stream, so a message has the stamp of the
+    read that completed it, and messages completed by one read share it.
+  - `visible_ns - kernel_ns` is what our side added, and needs no other clock.
+    `hardware_ns` means something beside the other two only while the host keeps the
+    system clock on the card's; a card left to itself shows as a constant offset
+    from `kernel_ns`. Setting up the host is in
+    [`docs/DEPLOYMENT.md`](../docs/DEPLOYMENT.md#packet-timestamps).
+  - Replay orders by `visible_ns` as before. We could not have acted sooner.
 
 ## Envelope
 
@@ -271,7 +284,10 @@ parser would reject, because by ingest time the socket has moved on.
 
 The encoder emits v2 with the keys in the order above (deterministic bytes). A
 record without `envelope_version` is v1 (the same fields without `envelope_version`
-and `monotonic_ns`) and stays readable. An explicit version other than 2, a v2
+and `monotonic_ns`) and stays readable. v3 is v2 with `hardware_ns` and `kernel_ns`
+after `monotonic_ns`, both always there and at most one of them null. The splices
+write v3 for a message whose arrival is known and v2 for everything else, so one tape
+holds both. An explicit version other than 2 or 3, a v2
 record without `monotonic_ns`, or a v1-shaped record carrying a v2 field is
 rejected.
 
@@ -290,11 +306,13 @@ about the venue, never an ordering.
 
 | Field | Type | Rule |
 |---|---|---|
-| `envelope_version` | uint | exactly `2` for v2; absent means v1 |
+| `envelope_version` | uint | `2` or `3`; absent means v1 |
 | `delivery_index` | uint | ASCII digits only; `1.0`, `1e2`, `true` rejected |
 | `record_id` | string | `<record_prefix>-<epoch>-<local_counter>`; non-empty ASCII with no quote, backslash or control character (the parser borrows the bytes without unescaping) |
 | `visible_ns` | uint | receive time, `CLOCK_REALTIME` ns |
-| `monotonic_ns` | uint | v2 only; `CLOCK_MONOTONIC` ns |
+| `monotonic_ns` | uint | from v2; `CLOCK_MONOTONIC` ns |
+| `hardware_ns` | uint or null | v3 only; the network card's receive time, ns |
+| `kernel_ns` | uint or null | v3 only; the kernel's receive time, `CLOCK_REALTIME` ns |
 | `venue` | enum | `polymarket` `kalshi` `limitless` `txline` `internal` |
 | `stream` | enum | `public_book` `public_snapshot` `public_trade` `public_quote` `reference_event` `process` |
 | `connection_epoch` | string | same rules as `record_id`; new UUID per connection, or per run of overlapping sockets in a merged lane |

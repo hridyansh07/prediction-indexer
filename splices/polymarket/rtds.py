@@ -101,12 +101,10 @@ class PolymarketRtdsSplice(BaseSplice):
     def open_connection(self) -> Any:
         if self._connect_factory is not None:
             return self._connect_factory(self.url)
-        from websockets.asyncio.client import connect
-
         # Same reasoning as the market channel: our application PING is the single
         # liveness mechanism, so the library's protocol ping is disabled rather
         # than left to keep a feed-silent socket nominally healthy.
-        return connect(self.url, ping_interval=None, max_size=None, open_timeout=20)
+        return self.connect_websocket(self.url, ping_interval=None, max_size=None, open_timeout=20)
 
     async def send_subscription(self, transport: Transport, targets: TargetSet) -> None:
         await transport.send(

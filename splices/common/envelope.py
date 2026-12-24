@@ -1,9 +1,10 @@
 """The capture envelope: the one record shape every venue splice emits.
 
 The field set is closed per version. Existing v1 records have no version field and
-remain readable as exactly the original ten-field shape. New records are v2 and
-add an explicit version plus `monotonic_ns`; unknown versions and per-version field
-drift are rejected.
+remain readable as exactly the original ten-field shape. v2 adds an explicit version
+plus `monotonic_ns`, and v3 adds when the machine received the message
+(`arrival.py`). A record is v3 only if it has such a time, so the two are mixed on one
+tape. Unknown versions and per-version field drift are rejected.
 
 Three counters live in the envelope and they answer three different questions:
 
@@ -67,6 +68,8 @@ KIND_FAULT = "fault"
 #: is order-agnostic, but a fixed order makes the encoder deterministic, which is
 #: what lets a test assert exact bytes.
 ENVELOPE_VERSION = 2
+#: For a record whose arrival is known.
+ENVELOPE_VERSION_ARRIVAL = 3
 
 ENVELOPE_FIELDS_V1 = (
     "delivery_index",
@@ -94,6 +97,13 @@ ENVELOPE_FIELDS_V2 = (
     "source_cursor",
     "kind",
     "raw_payload",
+)
+
+ENVELOPE_FIELDS_V3 = (
+    *ENVELOPE_FIELDS_V2[:5],
+    "hardware_ns",
+    "kernel_ns",
+    *ENVELOPE_FIELDS_V2[5:],
 )
 
 # Current encoder contract. Kept as the public name used by existing callers.
@@ -155,7 +165,9 @@ def build_envelope(
     kind: str,
     raw_payload: str,
     source_cursor: dict[str, Any] | None = None,
-    envelope_version: int = ENVELOPE_VERSION,
+    envelope_version: int | None = None,
+    hardware_ns: int | None = None,
+    kernel_ns: int | None = None,
 ) -> dict[str, Any]:
     """Assembles one envelope, validating what the ingester's parser would reject.
 
@@ -163,7 +175,15 @@ def build_envelope(
     unparseable line has already lost the frame: the socket has moved on and there
     is nothing to retry against. Failing at construction keeps the loss inside a
     process that still holds the message.
+
+    Without a stated version the record is v3 if either arrival time is known and v2
+    if neither is.
     """
+    arrived = hardware_ns is not None or kernel_ns is not None
+    if envelope_version is None:
+        envelope_version = ENVELOPE_VERSION_ARRIVAL if arrived else ENVELOPE_VERSION
+    if arrived != (envelope_version == ENVELOPE_VERSION_ARRIVAL):
+        raise EnvelopeError("v3, and only v3, carries hardware_ns or kernel_ns")
     common = {
         "delivery_index": _uint(delivery_index, "delivery_index"),
         "record_id": _identifier(record_id, "record_id"),
@@ -183,16 +203,24 @@ def build_envelope(
             raise EnvelopeError("v1 does not carry monotonic_ns")
         record = {**common, **tail}
         expected = ENVELOPE_FIELDS_V1
-    elif envelope_version == 2:
+    elif envelope_version in (ENVELOPE_VERSION, ENVELOPE_VERSION_ARRIVAL):
         if monotonic_ns is None:
-            raise EnvelopeError("v2 requires monotonic_ns")
+            raise EnvelopeError(f"v{envelope_version} requires monotonic_ns")
+        arrival = {}
+        expected = ENVELOPE_FIELDS_V2
+        if envelope_version == ENVELOPE_VERSION_ARRIVAL:
+            arrival = {
+                "hardware_ns": None if hardware_ns is None else _uint(hardware_ns, "hardware_ns"),
+                "kernel_ns": None if kernel_ns is None else _uint(kernel_ns, "kernel_ns"),
+            }
+            expected = ENVELOPE_FIELDS_V3
         record = {
-            "envelope_version": 2,
+            "envelope_version": envelope_version,
             **common,
             "monotonic_ns": _uint(monotonic_ns, "monotonic_ns"),
+            **arrival,
             **tail,
         }
-        expected = ENVELOPE_FIELDS_V2
     else:
         raise EnvelopeError(f"unsupported envelope_version: {envelope_version}")
     if tuple(record) != expected:

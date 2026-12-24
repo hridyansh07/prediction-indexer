@@ -52,7 +52,7 @@ impl fmt::Display for EnvelopeError {
                 write!(formatter, "unsupported envelope version: {version}")
             }
             Self::InvalidEnvelopeVersionShape => formatter.write_str(
-                "envelope_version and monotonic_ns must either both be absent (v1) or form v2",
+                "envelope_version, monotonic_ns and the arrival times do not form a v1, v2 or v3",
             ),
         }
     }
