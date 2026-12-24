@@ -53,7 +53,7 @@ different `strategy_version`.
 | `continuity_degraded_after_seconds` | 14400 |
 | `continuity_hold_enabled` | true |
 | `maximum_bundles` | 50 |
-| `target_budgets` | kalshi 1000, polymarket 400, limitless 400 subscription IDs |
+| `target_budgets` | kalshi 1000, polymarket 1000, limitless 400 subscription IDs |
 | catalogue `polymarket_tags` | `soccer`, `esports` |
 | catalogue `limitless_category_ids` | `[53]` |
 | catalogue `participant_aliases` | empty |
