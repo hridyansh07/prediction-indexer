@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "note": "Static venue-catalogue mapping shipped inside the Targeter image. Changes only when a venue's data format or product set changes, or a game is added; never per strategy or consumer.",
   "sports": [
     "soccer",
@@ -25,8 +25,8 @@
       "scope": "regulation_fulltime",
       "venue_patterns": {
         "kalshi": {
-          "series_title": [
-            "^(?!.*(?:first half|second half|half[- ]?time|extra time|after 45 minutes|penalt(?:y|ies)|corners)).*correct score.*$"
+          "competition_scope": [
+            "^correct score$"
           ]
         },
         "polymarket": {
@@ -44,8 +44,8 @@
       "scope": "regulation_fulltime",
       "venue_patterns": {
         "kalshi": {
-          "series_title": [
-            "^(?!.*(?:first half|second half|half[- ]?time|extra time|after 45 minutes|penalt(?:y|ies)|corners)).*both teams to score.*$"
+          "competition_scope": [
+            "^btts$"
           ]
         },
         "polymarket": {
@@ -68,9 +68,8 @@
       "scope": "regulation_fulltime",
       "venue_patterns": {
         "kalshi": {
-          "series_title": [
-            "^(?!.*(?:first half|second half|half[- ]?time|extra time|after 45 minutes|penalt(?:y|ies)|corners)).*(?:match|game|world cup|soccer).*total.*$",
-            "^total$"
+          "competition_scope": [
+            "^point total$"
           ]
         },
         "polymarket": {
@@ -93,8 +92,8 @@
       "scope": "regulation_fulltime",
       "venue_patterns": {
         "kalshi": {
-          "series_title": [
-            "^(?!.*(?:first half|second half|half[- ]?time|extra time|after 45 minutes|penalt(?:y|ies)|corners)).*spread.*$"
+          "competition_scope": [
+            "^spread$"
           ]
         },
         "polymarket": {
@@ -117,8 +116,9 @@
       "scope": "regulation_fulltime",
       "venue_patterns": {
         "kalshi": {
-          "series_title": [
-            "^(?!.*(?:first half|second half|half[- ]?time|extra time|after 45 minutes|penalt(?:y|ies)|corners)).*(?:match winner|game winner|winner|\\bgame\\b).*$"
+          "competition_scope": [
+            "^game$",
+            "^regulation time moneyline$"
           ]
         },
         "polymarket": {

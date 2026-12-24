@@ -72,7 +72,7 @@
   },
   "target_budgets": {
     "kalshi": 1000,
-    "polymarket": 400,
+    "polymarket": 1000,
     "limitless": 400
   }
 }
