@@ -104,6 +104,16 @@ class DensePositionTests(unittest.TestCase):
         self.assertEqual(merge.at(0, "a"), merge.at(1, "a"))
         self.assertEqual(merge.stalled(0, dict(merge.written)), [])
 
+    def test_an_older_book_on_every_socket_does_not_rewind_the_tape(self) -> None:
+        """A restart shows in the epoch, so a lower number is only a late copy."""
+        merge = self.merge
+        merge.snapshot(0, "a", 5, "e")
+        merge.change(0, "a", 6, "e")
+        self.assertFalse(merge.snapshot(0, "a", 5, "e"))
+        self.assertEqual(merge.ended, [])
+        self.assertIs(merge.change(0, "a", 6, "e"), Change.REPEAT)
+        self.assertIs(merge.change(0, "a", 7, "e"), Change.NEW)
+
 
 class SharedNumberTests(unittest.TestCase):
     """Kalshi: `clock` skips values, and several deltas may share one."""
@@ -142,6 +152,44 @@ class SharedNumberTests(unittest.TestCase):
         self.merge.snapshot(0, "a", 10)
         self.assertIs(self.merge.change(0, "a", 9), Change.HOLE)
         self.assertEqual(self.merge.ended, ["a"])
+
+    def test_a_book_ends_when_every_socket_is_sent_one_behind_it(self) -> None:
+        """Clocks started again while the connections stayed open. Nothing carries
+        the old book on, and once the new numbers passed the old ones a change
+        would have been applied to it."""
+        merge = self.merge
+        for socket in (0, 1):
+            merge.snapshot(socket, "a", 5000)
+        self.assertFalse(merge.snapshot(0, "a", 100))
+        self.assertEqual(merge.ended, [], "the other socket still has the old one")
+        self.assertFalse(merge.snapshot(1, "a", 100))
+        self.assertEqual(merge.ended, ["a"])
+        self.assertIs(merge.change(0, "a", 5001), Change.EARLY)
+        self.assertTrue(merge.snapshot(0, "a", 5002))
+
+    def test_a_socket_that_jumps_over_the_tape_is_not_following_it(self) -> None:
+        """The tape's number is a change every socket is sent. One that goes past it
+        without it is counting in another numbering, even while the socket that
+        wrote it is still there to cover."""
+        merge = self.merge
+        for socket in (0, 1):
+            merge.snapshot(socket, "a", 5000)
+        merge.snapshot(0, "a", 100)
+        self.assertIs(merge.change(0, "a", 4000), Change.REPEAT)
+        self.assertIs(merge.change(0, "a", 5001), Change.HOLE)
+        self.assertEqual(merge.ended, [], "the other socket carries it on")
+        self.assertIs(merge.change(1, "a", 5003), Change.NEW)
+
+    def test_a_slow_socket_catches_up_through_the_tapes_number(self) -> None:
+        merge = self.merge
+        merge.snapshot(0, "a", 10)
+        for number in (14, 19):
+            merge.change(0, "a", number)
+        merge.snapshot(1, "a", 14)
+        self.assertFalse(merge.covered("a", without=0))
+        self.assertIs(merge.change(1, "a", 19), Change.REPEAT)
+        self.assertTrue(merge.covered("a", without=0))
+        self.assertIs(merge.change(1, "a", 30), Change.NEW)
 
     def test_clock_zero_is_a_position(self) -> None:
         self.assertTrue(self.merge.snapshot(0, "a", 0))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -283,6 +285,81 @@ class LaneTests(unittest.TestCase):
 
         splice = self.run_lane(script, heartbeat_seconds=0.1, silence_seconds=0.1)
         self.assertEqual(splice.connections, 2)
+
+    def test_an_emptied_list_closes_the_sockets_until_it_is_filled(self) -> None:
+        """Kalshi takes a subscription whose last market was removed to mean every
+        market there is, so none may be left open."""
+        async def script(_splice) -> None:
+            for wire in self.wires:
+                wire.feed(book("a", 1), book("b", 1))
+            await self.settle()
+            self._write()
+            await self.settle(0.15)
+            self.assertEqual(len(self.wires), 2)
+            self._write("a")
+            await self.settle(0.15)
+            self.assertEqual(len(self.wires), 4)
+
+        self.run_lane(script)
+        reasons = [event["reason"] for event in self.events("socket_closed")]
+        self.assertEqual(reasons, ["no_targets"] * 2 + ["cancelled"] * 2)
+        self.assertEqual(len(self.events("connection_opened")), 2)
+
+    def test_a_list_emptied_while_connecting_subscribes_to_nothing(self) -> None:
+        gate = asyncio.Event()
+
+        class Slow(Wire):
+            async def __aenter__(self):
+                await gate.wait()
+                return self
+
+        def connect(_url: str) -> Wire:
+            self.wires.append(Slow())
+            return self.wires[-1]
+
+        async def script(_splice) -> None:
+            self._write()
+            await self.settle(0.1)
+            gate.set()
+            await self.settle(0.1)
+
+        self._connect = connect
+        self.run_lane(script)
+        self.assertEqual([wire.sent for wire in self.wires], [[], []])
+
+    def test_a_dead_writer_ends_the_lane(self) -> None:
+        """The process has to exit, or nothing will ever restart it. With a full
+        queue one socket is waiting on the writer while it holds the tape."""
+        def fail(*_args) -> None:
+            time.sleep(0.05)
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        for part, capacity in (("write", 20_000), ("write", 4), ("seal", 4)):
+            with self.subTest(part=part, capacity=capacity):
+                async def main() -> None:
+                    root = self.root / f"{part}-{capacity}"
+                    wires = [Wire(), Wire()]
+                    ready = iter(wires)
+                    splice = PolymarketSplice(
+                        Spool(root, "polymarket", queue_capacity=capacity), self.targets,
+                        connect_factory=lambda _url: next(ready, None) or Wire(),
+                        sockets=2, socket_stagger_seconds=0.0, heartbeat_seconds=0.0,
+                        loop_wake_seconds=0.01,
+                    )
+                    task = asyncio.ensure_future(splice.run())
+                    await self.settle()
+                    writer = splice.spool._writer
+                    if part == "write":
+                        writer.segment.write_batch = fail
+                    else:
+                        writer._apply = fail
+                    wires[0].feed(book("a", 1), *(change("a", n) for n in range(2, 60)))
+                    wires[1].feed(book("b", 1), *(change("b", n) for n in range(2, 60)))
+                    done, _ = await asyncio.wait({task}, timeout=2.0)
+                    self.assertTrue(done, "still running")
+                    self.assertIsInstance(task.exception(), OSError)
+
+                asyncio.run(main())
 
     def test_no_reply_to_heartbeats_replaces_the_socket(self) -> None:
         async def script(_splice) -> None:

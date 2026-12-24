@@ -119,14 +119,17 @@ market data for 15 seconds while the other one did. The other socket carries on,
 and the lane keeps its `connection_epoch`. It ends only when no socket is left.
 
 **When a book ends on the tape:** if no remaining socket can carry a market on
-from where the tape is, `books_ended` names it. Replay stops using that book and
-no other, and the splice asks for a new one at once.
+from where the tape is, or the venue sends every socket a book older than the
+tape's, `books_ended` names it. Replay stops using that book and no other, and
+the splice asks for a new one at once.
 
 **Target changes** are applied on the open sockets and written as
-`subscription_updated`. They do not reconnect. Because of that nothing else would
-ever send a quiet market's book a second time, so the splice asks for one when
-the last on the tape is older than `--snapshot-max-age-seconds` (default 600, 0
-disables). A venue that refuses such a request only makes the splice pause asking.
+`subscription_updated`, without a reconnect. Nothing else would then ever send a
+quiet market's book a second time, so the splice asks for one when the last on the
+tape is older than `--snapshot-max-age-seconds` (default 600, 0 disables). A venue
+that refuses such a request only makes the splice pause asking. An empty list
+closes the sockets until there is something to watch again: removing a Kalshi
+subscription's last market removes its filter, and it then covers the exchange.
 
 ## Interface
 

@@ -405,7 +405,7 @@ class MergedSplice(BaseSplice):
                         socket.next_sweep = now + self.snapshot_sweep_seconds
                         await self._open_on_tape(socket, targets)
                     await self._serve(transport, socket, targets)
-                    reason = "time_limit"
+                    reason = "time_limit" if self._stopping.is_set() else "no_targets"
                 except asyncio.CancelledError:
                     reason = "cancelled"
                     raise
@@ -425,10 +425,14 @@ class MergedSplice(BaseSplice):
         return time.monotonic() - started
 
     async def _serve(self, transport: Transport, socket: Socket, targets: TargetSet) -> None:
+        # Nothing is left open for an empty list: to Kalshi a subscription without a
+        # market filter means every market on the exchange.
+        if not targets.asset_ids():
+            return
         socket.digest = targets.digest
         self._subscribed(socket, targets.asset_ids())
         await self.subscribe(transport, socket, list(targets.asset_ids()))
-        while not self._stopping.is_set():
+        while self._wanted and not self._stopping.is_set():
             now = time.monotonic()
             if now >= socket.next_tend:
                 socket.next_tend = now + min(TEND_SECONDS, self.loop_wake_seconds)
@@ -604,10 +608,16 @@ class MergedSplice(BaseSplice):
                     await self._poll_targets()
         except asyncio.CancelledError:
             cancelled = True
-            async with self._tape:
-                await self._emit_control("connection_closing", {"reason": "cancelled"})
+            # A dead writer takes no more records, and a socket may be waiting on it
+            # with the tape held.
+            if self.spool.failure is None:
+                async with self._tape:
+                    await self._emit_control("connection_closing", {"reason": "cancelled"})
             raise
         finally:
+            # Before cancelling: a socket that fails to write its own end would take
+            # that for a lost connection and open another.
+            self._stopping.set()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

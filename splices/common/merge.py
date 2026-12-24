@@ -132,6 +132,13 @@ class BookMerge:
             return True
         if position < written:
             self._behind[socket][market] = written
+            if not self.dense and not self.covered(market):
+                # Every socket's book is now older than the tape's. That may be the
+                # venue counting from lower down again, and then later changes
+                # belong to a book the tape does not have. Dense numbers restart
+                # under a new run, so there it is only a late copy.
+                self.forget((market,))
+                self.ended.append(market)
         return False
 
     def change(
@@ -167,7 +174,7 @@ class BookMerge:
                     return self._hole(socket, market)
             elif number == own[1] and own[2] != SNAPSHOT:
                 position = (own[0], number, own[2] + 1)
-            elif number <= own[1]:
+            elif number <= own[1] or self._jumped(socket, market, own[1], number):
                 return self._hole(socket, market)
 
         self._at[socket][market] = position
@@ -211,6 +218,15 @@ class BookMerge:
             market for market, mark in marks.items()
             if market in own and market in self.written and own[market][:2] < mark[:2]
         ]
+
+    def _jumped(self, socket: int, market: str, before: int, after: int) -> bool:
+        """Whether a socket went past the tape without ever being where it was.
+
+        The tape's number belongs to a change that every socket is sent, so a slow
+        one passes through it. One that does not is counting in another numbering.
+        """
+        marks = (self.written[market], self._behind[socket].get(market))
+        return any(mark is not None and before < mark[1] < after for mark in marks)
 
     def _hole(self, socket: int, market: str) -> Change:
         self.lose(socket, (market,))
