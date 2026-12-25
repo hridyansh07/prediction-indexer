@@ -227,8 +227,8 @@ pub struct Hyperliquid {
 }
 impl VenueAdapter for Hyperliquid {
     const VENUE: Venue = Venue::Hyperliquid;
-    const PARSER_VERSION: u32 = 1;
-    const BUNDLE_ID: &'static str = "prediction-indexer/hyperliquid-normalizer/v1";
+    const PARSER_VERSION: u32 = 2;
+    const BUNDLE_ID: &'static str = "prediction-indexer/hyperliquid-normalizer/v2";
     fn config_identity(&self) -> NormalizerConfigIdentity {
         config(8)
     }
@@ -242,10 +242,14 @@ impl VenueAdapter for Hyperliquid {
             self.depth.clear();
             self.trade_history.clear();
         }
-        let result = if env.stream == Stream::PublicBook && env.kind == RecordKind::VenueFrame {
-            self.message(input.payload())
-        } else {
-            control(&input)
+        let result = match (env.kind, env.stream) {
+            (RecordKind::VenueFrame, Stream::PublicBook) => self.message(input.payload()),
+            (RecordKind::VenueFrame, Stream::PublicTrade)
+                if input.payload()["channel"] == "trades" =>
+            {
+                self.trades(&input.payload()["data"], true)
+            }
+            _ => control(&input),
         };
         Ok(result.unwrap_or_else(|code| input.reject(Self::PARSER_VERSION, code, None)))
     }
@@ -303,7 +307,7 @@ impl Hyperliquid {
         let channel = msg["channel"].as_str().ok_or("invalid_channel")?;
         let book = match channel {
             "pong" | "subscriptionResponse" => return Ok(ignored("socket_control")),
-            "trades" => return self.trades(data),
+            "trades" => return self.trades(data, false),
             "bbo" => snapshot(data, true)?,
             "l2Book" => {
                 // Independent windows can start between subscription and reconnect.
@@ -372,7 +376,7 @@ impl Hyperliquid {
             BookEvent::Full(book),
         )]))
     }
-    fn trades(&mut self, data: &Value) -> Parsed<Normalization> {
+    fn trades(&mut self, data: &Value, live: bool) -> Parsed<Normalization> {
         let trades = data.as_array().ok_or("invalid_trades")?;
         let Some(first) = trades.first() else {
             return Ok(ignored("empty_trades"));
@@ -382,7 +386,9 @@ impl Hyperliquid {
         if trades.iter().any(|t| t["coin"] != coin) {
             return Err("mixed_trade_coins");
         }
-        if self.trade_history.insert(coin.into()) {
+        // Older tapes put all batches on public_book. Only those unmarked
+        // deliveries need the conservative per-window fallback.
+        if !live && self.trade_history.insert(coin.into()) {
             return Ok(ignored("trade_backlog"));
         }
         let mut events = Vec::new();

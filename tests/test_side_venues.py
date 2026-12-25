@@ -289,7 +289,8 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
                 children = [json.loads(line)["event"] for line in decode_lines(
                     source, expected_logical=LogicalIdentity(**events["logical"]),
                     expected_stored=StoredIdentity(**events["stored"]), max_line_bytes=65536)]
-            self.assertEqual([e["kind"] for e in children if e["kind"] != "control"], ["book"])
+            expected = ["book", "trade"] if venue == "hyperliquid" else ["book"]
+            self.assertEqual([e["kind"] for e in children if e["kind"] != "control"], expected)
             book = next(e["value"]["value"] for e in children if e["kind"] == "book")
             self.assertEqual(book["instrument"], f"{venue}:{asset}")
             self.assertEqual(book["bids"][0]["quantity"]["atoms"],

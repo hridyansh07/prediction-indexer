@@ -95,7 +95,7 @@ resets only its key.
   provenance.
 
 Normalizer bundles: `prediction-indexer/kalshi-normalizer/v8`,
-`polymarket-normalizer/v6`, `limitless-normalizer/v3`, `hyperliquid-normalizer/v1`
+`polymarket-normalizer/v6`, `limitless-normalizer/v3`, `hyperliquid-normalizer/v2`
 and `predictfun-normalizer/v1`. Both composite hashes change for **every** window,
 including windows without either new lane. Old three-adapter pins remain readable
 under their old identity. Rebuild derivatives and dependent caches for new runs;
@@ -105,9 +105,12 @@ Hyperliquid `l2Book` and `l2.s` emit full depth. A window can start mid-epoch:
 until a full snapshot arrives, `l2_missing_snapshot` marks unplaceable diffs.
 Plain and bounded raw-DEFLATE updates remove previous positions before replacing
 by price. A coincident snapshot already covers that update. BBO is a separate
-one-level `hyperliquid:<coin>:bbo` book, never a depth replacement. The first
-nonempty trades batch per coin and epoch in each window is conservatively
-ignored as history, which can omit a live batch at a window boundary.
+one-level `hyperliquid:<coin>:bbo` book, never a depth replacement. The splice
+labels live batches `public_trade`, including the first after empty history.
+Replay emits those batches even at the start of an independent window. The
+subscription batch stays on `public_book`. Older tapes used `public_book` for
+both: replay still ignores the first unmarked nonempty batch per coin and epoch
+in each window because those tapes cannot distinguish history from live data.
 
 predict.fun emits replacement books for index set 1, with exact two-place
 prices. Before domain conversion the adapter rounds decimal quantities to the

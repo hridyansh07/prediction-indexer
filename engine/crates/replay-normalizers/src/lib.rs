@@ -373,17 +373,22 @@ mod composite_tests {
     use std::cell::RefCell;
 
     fn source(venue: &str, payload: serde_json::Value) -> JoinedCanonicalRecord {
-        in_epoch(venue, payload, "e")
+        in_epoch(venue, payload, "e", "public_book")
     }
 
-    fn in_epoch(venue: &str, payload: serde_json::Value, epoch: &str) -> JoinedCanonicalRecord {
+    fn in_epoch(
+        venue: &str,
+        payload: serde_json::Value,
+        epoch: &str,
+        stream: &str,
+    ) -> JoinedCanonicalRecord {
         let payload = payload.to_string();
         let envelope = format!(
             "{}\n",
             json!({
                 "envelope_version":2,"delivery_index":1,"record_id":"r",
                 "visible_ns":1,"monotonic_ns":1,"venue":venue,
-                "stream":"public_book","connection_epoch":epoch,"local_counter":1,
+                "stream":stream,"connection_epoch":epoch,"local_counter":1,
                 "source_cursor":{"type":"unsequenced","counter":1},
                 "kind":"venue_frame","raw_payload":payload,
             })
@@ -461,7 +466,33 @@ mod composite_tests {
     }
 
     #[test]
-    fn trade_history_is_per_coin_and_per_connection() {
+    fn live_trades_survive_independent_windows() {
+        let trade = json!({"coin":"#120","side":"B","px":"0.44","sz":"3","time":15});
+        let batch = json!({"channel":"trades","data":[trade,trade]});
+        let live = in_epoch("hyperliquid", batch.clone(), "e", "public_trade");
+        for data in [None, Some(json!([])), Some(batch["data"].clone())] {
+            let mut window = CanonicalNormalizer::default();
+            if let Some(data) = data {
+                let history = source("hyperliquid", json!({"channel":"trades","data":data}));
+                assert!(matches!(
+                    window.normalize(&history).unwrap(),
+                    Normalization::Ignored { .. }
+                ));
+            }
+            let Normalization::Events(events) = window.normalize(&live).unwrap() else {
+                panic!("lost first live batch")
+            };
+            assert_eq!(events.len(), 2);
+            assert!(
+                events
+                    .iter()
+                    .all(|e| matches!(e, replay_domain::SegmentEvent::Trade(_)))
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_trade_history_is_per_coin_and_per_connection() {
         let mut n = CanonicalNormalizer::default();
         for epoch in ["first", "reconnect"] {
             for coin in ["#120", "#121"] {
@@ -470,6 +501,7 @@ mod composite_tests {
                     "hyperliquid",
                     json!({"channel":"trades","data":[trade,trade]}),
                     epoch,
+                    "public_book",
                 );
                 assert_eq!(
                     n.normalize(&record).unwrap(),
@@ -558,7 +590,7 @@ mod composite_tests {
                 kalshi::PARSER_VERSION,
                 limitless::PARSER_VERSION,
                 polymarket::PARSER_VERSION,
-                1,
+                2,
                 1
             ]
         );
