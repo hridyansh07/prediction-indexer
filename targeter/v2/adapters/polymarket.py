@@ -547,11 +547,18 @@ class PolymarketSportsAdapter:
         group_title = str(raw.get("groupItemTitle") or "")
         if definition.market_type in {"moneyline_3way", "series_moneyline"}:
             participant_keys = {canonical_participant(part) for part in event.participants}
+            first, second = event.participants
+            # The venue labels the draw `Draw (Home vs. Away)`. Both teams must be this
+            # event's: a label naming anything else stays unclassified.
+            draw_keys = {"draw", "tie"} | {
+                canonical_participant(f"Draw ({pair})")
+                for pair in (f"{first} vs. {second}", f"{second} vs. {first}")
+            }
             group_key = canonical_participant(group_title)
             outcome_keys = {canonical_participant(label) for label in _json_list(raw.get("outcomes"))}
             named_outcomes = outcome_keys & (participant_keys | {"draw", "tie"})
             if (
-                group_key not in participant_keys | {"draw", "tie", "match winner"}
+                group_key not in participant_keys | draw_keys | {"match winner"}
                 and len(named_outcomes) < 2
             ):
                 return None
