@@ -7,7 +7,7 @@ import json
 import math
 from typing import Any, Iterable, Mapping
 
-from targeter.v2.models import isoformat, parse_timestamp
+from targeter.v2.models import SIDE_VENUES, isoformat, parse_timestamp
 from targeter.v2.parsing.products import market_parameters
 
 MARKET_PROJECTION_VERSION = 4
@@ -499,7 +499,12 @@ def _selected_market_rows(
                     f"selection target {target_id} has invalid identity"
                 )
             projected_market = venue_markets.get((venue, native_id))
-            if projected_market is None and dispositions.get(bundle_id) == "retained":
+            if projected_market is None and (dispositions.get(bundle_id) == "retained" or (
+                dispositions.get(bundle_id) == "held_current_candidate" and venue in SIDE_VENUES
+                and any(all(prior.get(k) == target.get(k) for k in (
+                    "target_id", "subscription_ids", "canonical_class", "source_ref", "activation_at", "capture_start_at"
+                )) for prior in continuity.get(bundle_id, {}).get("targets", []))
+            )):
                 # Copied continuity can identify an event without carrying origin catalogue rows.
                 continue
             if projected_market is None or projected_market["event_id"] != event_id:

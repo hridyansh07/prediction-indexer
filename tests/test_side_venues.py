@@ -26,6 +26,7 @@ from targeter.v2.run_archive import archive_run, read_run_report
 from targeter.v2.selection import select_targets
 from tests.test_targeter_v2 import NOW, ROOT, START, snapshot
 from tests.test_targeter_v2_delivery import _Adapter, _TerminalAdapter
+from universe.derive.market_projection import project_market_universe
 from universe.derive.projection import project_bundle_retirements, project_selected_bundles
 
 DUMMY = "dummy-credential-not-for-output"
@@ -69,24 +70,41 @@ class SideSelection(unittest.TestCase):
             root = Path(directory)
             store = LocalObjectStore(root / "store", store_id="fixture", durability=INDEPENDENT)
             args = dict(strategy=self.strategy, output_root=root / "runs", live_root=root / "live")
-            for step, catalogs in enumerate((self.anchors + self.sides, self.anchors + self.sides[1:],
-                                             [CatalogSnapshot(v, (), ()) for v in ALL_VENUES])):
-                now = NOW + timedelta(minutes=step * 10)
-                adapter = _TerminalAdapter if step == 2 else _Adapter
+            empty = [CatalogSnapshot(v, (), ()) for v in ALL_VENUES]
+            paused = [replace(c, markets=(replace(c.markets[0], accepting_orders=False),)) for c in self.sides]
+            missing = [replace(c, markets=()) for c in self.sides]
+            changed = [replace(c, markets=(replace(c.markets[0], subscription_ids=("new",)),)) for c in self.sides]
+            for step, catalogs in enumerate((self.anchors + self.sides, self.anchors + paused,
+                                             self.anchors + missing, self.anchors + empty[-2:],
+                                             self.anchors + changed, self.anchors + self.sides, empty, empty)):
+                now = NOW + timedelta(minutes=step * 2)
+                adapter = _TerminalAdapter if step == 7 else _Adapter
                 run = run_shadow(**args, now=now, cache_root=root / "cache", client=object(),
-                                 adapters=[adapter(c) for c in catalogs] +
-                                 ([_Adapter(CatalogSnapshot("hyperliquid", (), ()))] if step == 1 else []))
+                                 adapters=[adapter(c) for c in catalogs])
                 receipt = archive_run(run.directory, store, now=now)
                 publish_run(run.directory, receipt, store, live_root=args["live_root"], strategy=self.strategy, now=now)
                 audit_current_publication(**args, store=store)
                 report = read_run_report(run.directory)
-                self.assertEqual(len(project_selected_bundles(report)), int(step != 2))
-                if step == 1:
+                projected = project_selected_bundles(report)
+                markets = project_market_universe(report,
+                    catalog_events=[e.as_record() for c in catalogs for e in c.events],
+                    catalog_markets=[m.as_record() for c in catalogs for m in c.markets])
+                if step in (2, 3):
+                    self.assertEqual({m["venue"] for m in markets["selected_markets"]}, {"kalshi", "polymarket"})
+                self.assertEqual(len(projected), int(step != 7))
+                if 1 <= step <= 5:
                     self.assertEqual(list(run.selection.continuity_dispositions.values()), ["held_current_candidate"])
-                if step == 2:
+                if step == 6:
+                    self.assertEqual(projected[0]["continuity_disposition"], "retained")
+                if step == 7:
                     self.assertEqual(len(project_bundle_retirements(report)), 1)
                 pointer = root / "live/targeter-v2/current.json"
-                self.assertEqual(load_targets(pointer, venue="predictfun").asset_ids(), () if step == 2 else ("a", "b"))
+                for venue in ("predictfun", "hyperliquid"):
+                    published = load_targets(pointer, venue=venue)
+                    self.assertEqual(published.asset_ids(), () if step == 7 else ("a", "b"), (step, venue))
+                    if step != 7:
+                        self.assertEqual(published.targets[0].resolution["continuity_origin_run_id"], projected[0]["origin_run_id"])
+                        self.assertEqual([t["subscription_ids"] for t in projected[0]["targets"] if t["venue"] == venue], [["a", "b"]])
 
     def test_outcome_post_and_deployer(self):
         outcome = {"name": "template:sportsContestWinner", "venue": "out", "outcome": 27,
@@ -163,9 +181,25 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
                 self.fail("unexpected connection")
         self.assertNotIn(DUMMY, repr(caught.exception))
 
+    async def test_trade_history_resets_only_on_resubscribe(self):
+        from unittest.mock import AsyncMock
+        with tempfile.TemporaryDirectory() as directory:
+            splice = build_splice("hyperliquid", Spool(Path(directory), "hyperliquid"), None)
+            targets = Mock()
+            targets.asset_ids.return_value = ("#270", "#271")
+            for _ in range(2):
+                await splice.send_subscription(AsyncMock(), targets)
+                for coin in targets.asset_ids():
+                    frame = json.dumps({"channel": "trades", "data": [{"coin": coin}]})
+                    self.assertEqual(splice.stream_for(frame), "public_book")
+                    self.assertEqual(splice.stream_for(frame), "public_trade")
+
     async def test_hyperliquid(self):
         await self.capture("hyperliquid", "#270", [
             '{"channel":"l2Book","data":{"coin":"#270","time":1000,"levels":[[{"px":"0.4","sz":"2","n":1}],[]]}}',
+            '{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"trades","coin":"#270"}}}',
+            '{"channel":"trades","data":[]}',
+            '{"channel":"trades","data":[{"coin":"#270","time":1200,"px":"0.4","sz":"3","side":"B"}]}',
             '{"channel":"pong"}'])
 
     @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
@@ -224,6 +258,9 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
             rows = [json.loads(line) for line in tape.splitlines()]
             deliveries = [r for r in rows if r["kind"] == "venue_frame"]
             self.assertEqual([r["raw_payload"] for r in deliveries], frames)
+            if venue == "hyperliquid":
+                self.assertEqual([r["stream"] for r in deliveries if json.loads(r["raw_payload"])["channel"] == "trades"],
+                                 ["public_book", "public_trade"])
             for delivery in deliveries:
                 self.assertEqual(delivery["envelope_version"], 3)
                 self.assertGreater(delivery["kernel_ns"], 0)

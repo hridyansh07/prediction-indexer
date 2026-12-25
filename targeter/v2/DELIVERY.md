@@ -142,12 +142,12 @@ domain.
 
 - `report_version: 3`, `mode: shadow`, matching `strategy_version`,
   `input_complete: true`, empty `discovery_failures`, and complete catalogue
-  summaries for exactly Kalshi, Polymarket and Limitless (empty and marked
+  summaries for the configured three- or five-venue set (empty and marked
   `venue_not_captured` when the strategy gives Limitless no budget);
 - a non-empty selection, or schema-v3 continuity evidence authorizing
   retirement of every prior bundle (terminal-empty);
 - every selected bundle on at least `minimum_venues` venues and its target IDs
-  equal to its eligible candidate market IDs;
+  equal to its eligible candidate market IDs plus any protected side targets;
 - every subscription ID, canonical class and source reference cross-checked
   against the archived venue catalogue (a forged but well-formed report is not
   enough);
@@ -216,10 +216,10 @@ lookup is `unknown`, which retains exactly like `open`; eviction on a failed
 read would drop live capture on an API blip. Probe results are ephemeral and
 carried in no later run.
 
-**Bundle retirement.** A bundle is retained while any leg is `open` or
+**Bundle retirement.** A bundle is retained while any anchor leg is `open` or
 `unknown`, including legs that are already terminal: a known outcome on one
 venue against a live book on another is the signal the project exists to
-capture. It is released only when every leg is independently terminal in one
+capture. It is released only when every anchor leg is independently terminal in one
 run, or when `activation_at + terminal_clamp_seconds` (28800) has passed, which
 is the catch-all for postponement, cancellation and unreadable markets.
 
@@ -237,6 +237,16 @@ wins). The report's `continuity` block records every observed bundle, the
 retained IDs and a disposition per bundle (`held_current_candidate`,
 `retained`, `all_markets_terminal`, `terminal_clamp_elapsed`,
 `continuity_budget_trimmed`).
+
+**Side targets.** Held and retained bundles reserve their exact published
+Hyperliquid and predict.fun lists before any new side allocation. A pause,
+missing event or market, changed subscription or newly listed sibling never
+replaces that list. A held bundle can add a side venue it has never captured.
+Only anchors decide whether a bundle is held, retained or retired. Publication
+and audit check carried targets against the committed continuity evidence;
+the held bundle uses the current report as origin, while a retained bundle
+keeps its last complete origin. The Universe bundle includes carried targets
+even when there is no current catalogue row to project as a market.
 
 **Publication evidence.** A retained bundle absent from current discovery is
 published only on exact equality with the report's continuity evidence, which

@@ -5,7 +5,7 @@ import time
 from collections import deque
 
 from splices.common.base import BaseSplice
-from splices.common.envelope import STREAM_PUBLIC_BOOK, VENUE_HYPERLIQUID, unsequenced_cursor
+from splices.common.envelope import STREAM_PUBLIC_BOOK, STREAM_PUBLIC_TRADE, VENUE_HYPERLIQUID, unsequenced_cursor
 
 
 class HyperliquidSplice(BaseSplice):
@@ -18,6 +18,8 @@ class HyperliquidSplice(BaseSplice):
         super().__init__(*args, **kwargs)
         self._opens = deque()
         self._sent = deque()
+        self._history_pending = set()
+        self._acknowledged = {}
 
     @staticmethod
     def _reserve(history, count, limit):
@@ -36,11 +38,36 @@ class HyperliquidSplice(BaseSplice):
         coins = targets.asset_ids()
         if len(coins) * 4 > 1000:
             raise ValueError("Hyperliquid subscription limit: 250 coins")
+        self._history_pending = set(coins)
+        self._acknowledged.clear()
         for coin in coins:
             for channel in ("l2Book", "l2", "bbo", "trades"):
                 self._reserve(self._sent, 1, 2000)
                 sub = {"type": channel, "c" if channel == "l2" else "coin": coin}
                 await transport.send(json.dumps({"method": "subscribe", "subscription": sub}))
+
+    def stream_for(self, message):
+        # The first delivery per subscription is history, even if empty.
+        # An empty array has no coin; use the trades acknowledgement order.
+        try:
+            frame = json.loads(message)
+            data = frame["data"]
+            if frame["channel"] == "subscriptionResponse":
+                sub = data["subscription"]
+                if data["method"] == "subscribe" and sub["type"] == "trades" and sub["coin"] in self._history_pending:
+                    self._acknowledged[sub["coin"]] = None
+            elif frame["channel"] == "trades" and isinstance(data, list):
+                coin = data[0]["coin"] if data else next(iter(self._acknowledged), None)
+                if not data and coin is None and len(self._history_pending) == 1:
+                    coin = next(iter(self._history_pending))
+                if coin in self._history_pending:
+                    self._history_pending.remove(coin)
+                    self._acknowledged.pop(coin, None)
+                elif coin is not None:
+                    return STREAM_PUBLIC_TRADE
+        except (ValueError, TypeError, KeyError, RecursionError):
+            pass  # Unrecognized deliveries still go to tape verbatim.
+        return STREAM_PUBLIC_BOOK
 
     async def send_heartbeat(self, transport):
         self._reserve(self._sent, 1, 2000)

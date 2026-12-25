@@ -869,8 +869,21 @@ def select_targets(
                 )
             break
 
-    # Anchor decisions are final. Reserve retained subscriptions first, then
-    # attach complete venue groups without reopening any allocation decision.
+    # Anchor decisions are final. Reserve every published side group before
+    # considering a first attachment, even on a higher-ranked held candidate.
+    reserved = {}
+    for _, bundle_id, item in protected:
+        if continuity_dispositions[bundle_id] == "continuity_budget_trimmed":
+            continue
+        for target in protected_by_id[bundle_id].targets:
+            if target.venue not in SIDE_VENUES:
+                continue
+            venue = target.venue
+            reserved.setdefault((bundle_id, venue), set()).add(target.target_id)
+            targets[venue].append(target.as_selection_target(bundle_id, item.score))
+            selected_target_ids[venue].add(target.target_id)
+            budget_used[venue] += len(target.subscription_ids)
+
     def attach(bundle_id, venue, rows):
         count = sum(len(row["subscription_ids"]) for row in rows)
         reason = None
@@ -885,12 +898,6 @@ def select_targets(
         budget_used[venue] += count
         targets[venue].extend(rows)
         return True
-
-    for prior in selected_retained:
-        for venue in SIDE_VENUES:
-            rows = [t.as_selection_target(prior.bundle_id, prior.score) for t in prior.targets if t.venue == venue]
-            if rows:
-                attach(prior.bundle_id, venue, rows)
 
     groups, rejected = _side_matches(snapshots, bundles, strategy)
     match_rejections += tuple(rejected)
@@ -910,12 +917,18 @@ def select_targets(
                 m.market_type in _MONEYLINE_TYPES for m in markets)}
             candidate = replace(candidate, moneyline_volume_usd_coverage=coverage,
                                 moneyline_volume_usd_by_venue={**candidate.moneyline_volume_usd_by_venue, venue: 0.0})
-            kept = tuple(m for m in markets if m.accepting_orders and _market_is_mature(m, now, strategy))
+            prior = reserved.get((bundle.bundle_id, venue))
+            if prior:
+                # Catalogue evidence can describe a held market but never
+                # replace its subscriptions or introduce another sibling.
+                kept = tuple(m for m in markets if m.target_id in prior)
+            else:
+                kept = tuple(m for m in markets if _market_is_open(m) and _market_is_mature(m, now, strategy))
             rows = [{"target_id": m.target_id, "bundle_id": bundle.bundle_id,
                      "canonical_class": m.canonical_class, "subscription_ids": list(m.subscription_ids),
                      "activation_at": isoformat(bundle.activation_at), "capture_start_at": isoformat(candidate.capture_start_at),
                      "source_ref": m.source_ref, "continuity_score": candidate.score} for m in kept]
-            if rows and attach(bundle.bundle_id, venue, rows):
+            if rows and (prior or attach(bundle.bundle_id, venue, rows)):
                 bundle = replace(bundle, events=bundle.events + (event,), markets=bundle.markets + markets)
                 candidate = replace(candidate, bundle=bundle, eligible_markets=candidate.eligible_markets + kept)
             updated[bundle.bundle_id] = candidate

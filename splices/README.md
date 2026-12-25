@@ -4,6 +4,10 @@
 
 `hyperliquid` uses one socket for both coins of each outcome. It subscribes
 to `l2Book`, `l2`, `bbo` and `trades` per coin and sends application pings.
+The initial `trades` batch for each coin stays on `public_book` with the
+subscription replies. Subsequent batches use `public_trade` until reconnect.
+An empty initial batch counts too: its coin follows the trades acknowledgement
+order. The stream label survives window rotation without changing payloads.
 Reserve capacity for this process: the [per-IP limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits)
 are 10 connections, 30 opens/minute, 1,000 subscriptions and 2,000 sends/minute.
 Local checks cannot count other processes sharing the address.

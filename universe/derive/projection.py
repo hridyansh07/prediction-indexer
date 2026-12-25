@@ -180,7 +180,6 @@ def project_selected_bundles(report: Mapping[str, Any]) -> list[dict[str, Any]]:
                     evidence=continuity_by_bundle[bundle_id],
                     disposition=dispositions.get(bundle_id),
                     targets=retained_targets,
-                    drops=selection.get("allocation_rejections", {}),
                 )
             )
             continue
@@ -215,6 +214,16 @@ def project_selected_bundles(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         market_ids = _text_list(
             candidate.get("market_ids"), f"candidate {bundle_id} market_ids"
         )
+        if dispositions.get(bundle_id) == "held_current_candidate" and set(targets) == set(ALL_VENUES):
+            _, previous, _ = _continuity_targets(
+                continuity_by_bundle.get(bundle_id, {}), bundle_id, require_terminal_probes=False
+            )
+            for venue in SIDE_VENUES:
+                prior = [t for t in previous if t["venue"] == venue]
+                if prior:
+                    if prior != [t for t in bundle_targets if t["venue"] == venue]:
+                        raise ProjectionError(f"held {venue} targets disagree with continuity evidence")
+                    market_ids = [*market_ids, *(t["target_id"] for t in prior)]
         if not selected_market_ids.issubset(market_ids):
             raise SelectedBundleIndexError(
                 f"selected bundle {bundle_id} targets are absent from its sibling markets"
@@ -452,7 +461,6 @@ def _retained_row(
     evidence: Mapping[str, Any],
     disposition: str | None,
     targets: list[dict[str, Any]],
-    drops: Mapping[str, str],
 ) -> dict[str, Any]:
     if disposition != "retained":
         raise SelectedBundleIndexError(
@@ -463,8 +471,6 @@ def _retained_row(
     activation, normalized, _probe_states = _continuity_targets(
         evidence, bundle_id, require_terminal_probes=False
     )
-    normalized = [t for t in normalized if t["venue"] not in SIDE_VENUES or
-                  drops.get(bundle_id + ":" + t["venue"]) != "side_target_budget_exceeded"]
     if targets != normalized:
         raise SelectedBundleIndexError(
             f"retained bundle {bundle_id} targets disagree with continuity evidence"
