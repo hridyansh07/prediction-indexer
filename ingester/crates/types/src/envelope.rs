@@ -2,7 +2,8 @@
 //!
 //! Each version's field set is closed. Legacy v1 records have the original ten
 //! fields and no explicit version; v2 adds `envelope_version` and
-//! `monotonic_ns`. An unknown field or mixed-version shape rejects the whole line,
+//! `monotonic_ns`; v3 adds `hardware_ns` and `kernel_ns`, either of which may be
+//! null but not both. An unknown field or mixed-version shape rejects the whole line,
 //! because a parser that ignored extras would let a splice write something the
 //! tape claims to carry and no reader ever sees — silently, and for as long as
 //! nobody checks. Failing loudly on the first record is the cheaper failure by a
@@ -30,9 +31,13 @@ pub struct EnvelopeView<'a> {
     pub delivery_index: u64,
     pub record_id: RecordId<'a>,
     pub visible_ns: LogicalTime,
-    /// Present in v2. This is meaningful only within the clock scope recorded by
+    /// Present from v2. This is meaningful only within the clock scope recorded by
     /// `connection_opened`; it is never a Unix timestamp.
     pub monotonic_ns: Option<LogicalTime>,
+    /// v3: when the machine received the message, by the network card's clock and
+    /// by the kernel's. Evidence about our own delay, never an ordering.
+    pub hardware_ns: Option<LogicalTime>,
+    pub kernel_ns: Option<LogicalTime>,
     pub venue: Venue,
     pub stream: Stream,
     pub connection_epoch: EpochId<'a>,
@@ -72,6 +77,9 @@ struct Slots<'a> {
     record_id: Option<&'a str>,
     visible_ns: Option<LogicalTime>,
     monotonic_ns: Option<LogicalTime>,
+    // Doubly wrapped as `source_cursor` is.
+    hardware_ns: Option<Option<LogicalTime>>,
+    kernel_ns: Option<Option<LogicalTime>>,
     venue: Option<Venue>,
     stream: Option<Stream>,
     connection_epoch: Option<&'a str>,
@@ -86,10 +94,15 @@ struct Slots<'a> {
 
 impl<'a> Slots<'a> {
     fn finish(self) -> Result<EnvelopeView<'a>, EnvelopeError> {
-        let (envelope_version, monotonic_ns) = match (self.envelope_version, self.monotonic_ns) {
-            (None, None) => (1, None),
-            (Some(2), Some(monotonic_ns)) => (2, Some(monotonic_ns)),
-            (Some(version), _) if version != 2 => {
+        let arrival = (self.hardware_ns, self.kernel_ns);
+        let envelope_version = match (self.envelope_version, self.monotonic_ns, arrival) {
+            (None, None, (None, None)) => 1,
+            (Some(2), Some(_), (None, None)) => 2,
+            // Both present, and at least one known: otherwise the record is a v2.
+            (Some(3), Some(_), (Some(hardware), Some(kernel))) if hardware.or(kernel).is_some() => {
+                3
+            }
+            (Some(version), _, _) if version != 2 && version != 3 => {
                 return Err(EnvelopeError::UnsupportedEnvelopeVersion(version));
             }
             _ => return Err(EnvelopeError::InvalidEnvelopeVersionShape),
@@ -106,7 +119,9 @@ impl<'a> Slots<'a> {
             visible_ns: self
                 .visible_ns
                 .ok_or(EnvelopeError::MissingField("visible_ns"))?,
-            monotonic_ns,
+            monotonic_ns: self.monotonic_ns,
+            hardware_ns: self.hardware_ns.flatten(),
+            kernel_ns: self.kernel_ns.flatten(),
             venue: self.venue.ok_or(EnvelopeError::MissingField("venue"))?,
             stream: self.stream.ok_or(EnvelopeError::MissingField("stream"))?,
             connection_epoch: EpochId::new(
@@ -159,6 +174,10 @@ impl<'de> Visitor<'de> for EnvelopeVisitor {
                         "monotonic_ns",
                     )
                 }),
+                "hardware_ns" => optional_time(lexeme, "hardware_ns")
+                    .and_then(|v| set_once(&mut slots.hardware_ns, v, "hardware_ns")),
+                "kernel_ns" => optional_time(lexeme, "kernel_ns")
+                    .and_then(|v| set_once(&mut slots.kernel_ns, v, "kernel_ns")),
                 "venue" => plain_string(lexeme, "venue")
                     .and_then(|t| {
                         Venue::from_wire(t).ok_or_else(|| EnvelopeError::UnknownVenue(t.to_owned()))
@@ -204,6 +223,13 @@ impl<'de> Visitor<'de> for EnvelopeVisitor {
             None => slots.finish(),
         })
     }
+}
+
+fn optional_time(lexeme: &[u8], field: &'static str) -> Result<Option<LogicalTime>, EnvelopeError> {
+    if lexeme == b"null" {
+        return Ok(None);
+    }
+    uint(lexeme, field).map(|ns| Some(LogicalTime::from_ns(ns)))
 }
 
 /// Parses an unsigned integer straight from its ASCII lexeme.
@@ -341,6 +367,50 @@ mod tests {
             EnvelopeView::parse(explicit_v1),
             Err(EnvelopeError::UnsupportedEnvelopeVersion(1))
         );
+    }
+
+    /// `tests/test_envelope.py` asserts that the splice writes exactly this line.
+    const ARRIVED: &str = r#"{"envelope_version":3,"delivery_index":3,"record_id":"pm-427f40aa-3","visible_ns":1785267959274886000,"monotonic_ns":123456789,"hardware_ns":1785267959274700000,"kernel_ns":1785267959274712000,"venue":"polymarket","stream":"public_book","connection_epoch":"427f40aa","local_counter":3,"source_cursor":{"type":"unsequenced","counter":3},"kind":"venue_frame","raw_payload":"[{\"asset_id\":\"1\"}]"}"#;
+    const HARDWARE: &str = r#""hardware_ns":1785267959274700000,"#;
+    const KERNEL: &str = r#""kernel_ns":1785267959274712000,"#;
+
+    #[test]
+    fn parses_a_v3_line_with_arrival_times() {
+        let card = Some(LogicalTime::from_ns(1_785_267_959_274_700_000));
+        let kernel = Some(LogicalTime::from_ns(1_785_267_959_274_712_000));
+        let view = EnvelopeView::parse(ARRIVED.as_bytes()).expect("parses");
+        assert_eq!(view.envelope_version, 3);
+        assert_eq!(view.monotonic_ns, Some(LogicalTime::from_ns(123_456_789)));
+        assert_eq!((view.hardware_ns, view.kernel_ns), (card, kernel));
+
+        let no_card = ARRIVED.replace(HARDWARE, r#""hardware_ns":null,"#);
+        let view = EnvelopeView::parse(no_card.as_bytes()).expect("parses");
+        assert_eq!((view.hardware_ns, view.kernel_ns), (None, kernel));
+    }
+
+    #[test]
+    fn rejects_arrival_times_that_do_not_match_the_version() {
+        let shape = Err(EnvelopeError::InvalidEnvelopeVersionShape);
+        let nulls = ARRIVED
+            .replace(HARDWARE, r#""hardware_ns":null,"#)
+            .replace(KERNEL, r#""kernel_ns":null,"#);
+        for line in [
+            ARRIVED.replace(HARDWARE, ""),
+            ARRIVED.replace(KERNEL, ""),
+            nulls,
+            ARRIVED.replace(r#""monotonic_ns":123456789,"#, ""),
+            ARRIVED.replace(r#""envelope_version":3"#, r#""envelope_version":2"#),
+            ARRIVED.replace(r#""envelope_version":3,"#, ""),
+        ] {
+            assert_eq!(EnvelopeView::parse(line.as_bytes()), shape, "{line}");
+        }
+        let later = ARRIVED.replace(r#""envelope_version":3"#, r#""envelope_version":4"#);
+        assert_eq!(
+            EnvelopeView::parse(later.as_bytes()),
+            Err(EnvelopeError::UnsupportedEnvelopeVersion(4))
+        );
+        let twice = ARRIVED.replace(KERNEL, &KERNEL.repeat(2));
+        assert!(EnvelopeView::parse(twice.as_bytes()).is_err());
     }
 
     #[test]

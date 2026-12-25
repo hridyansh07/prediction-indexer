@@ -70,6 +70,13 @@ class ComposeArchiveCredentialTests(unittest.TestCase):
                 self.assertIn("${CANONICAL_REAPER_RETENTION_HOURS:-18}", configured)
                 self.assertIn("--canonical-root", configured)
 
+    def test_every_websocket_splice_can_have_packet_timestamps_turned_off(self) -> None:
+        for name in ("polymarket", "kalshi", "polymarket-sports", "polymarket-rtds", "hyperliquid", "predictfun"):
+            self.assertIn(
+                '- --packet-timestamps\n      - "${PACKET_TIMESTAMPS:-auto}"\n',
+                self.service(f"splice-{name}"),
+            )
+
     def test_txline_has_its_own_tape_that_nothing_archives(self) -> None:
         recorder = self.service("splice-txline")
         finalizer = self.service("finalizer-txline")

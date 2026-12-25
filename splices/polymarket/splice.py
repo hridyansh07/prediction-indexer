@@ -133,14 +133,12 @@ class PolymarketSplice(MergedSplice):
     def open_connection(self) -> Any:
         if self._connect_factory is not None:
             return self._connect_factory(self.url)
-        from websockets.asyncio.client import connect
-
         # `ping_interval=None` disables the library's protocol-level ping so the
         # application PING is the only liveness mechanism. Two independent
         # keepalives make a silent socket ambiguous: the protocol pong would keep
         # the connection nominally healthy while the venue had stopped sending us
         # anything at all.
-        return connect(
+        return self.connect_websocket(
             self.url, ping_interval=None, max_size=None, open_timeout=20,
             close_timeout=CLOSE_TIMEOUT_SECONDS,
         )

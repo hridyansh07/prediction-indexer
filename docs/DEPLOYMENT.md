@@ -220,6 +220,42 @@ A lane listed but never run makes every window sit out its deadline and commit
 `incomplete`; a lane run but not listed makes a real outage invisible, because
 every window still reads complete.
 
+### Packet timestamps
+
+The Kalshi, Polymarket, Hyperliquid and predict.fun sockets record when the machine received each
+message, as `hardware_ns` (the network card) and `kernel_ns`, wherever Linux can say.
+`PACKET_TIMESTAMPS=off` stops it. Kernel times need no setup. They cost about 8 bytes a
+record in the compressed archive, and both together about 15.
+
+Update the finalizer and ingester images before the splices, or together with them: an
+older one rejects these records.
+
+For card times, prepare the host before capture starts, because switching stamping on
+interrupts the network for a moment:
+
+```bash
+ethtool -T <interface>                 # must list hardware-receive
+sudo hwstamp_ctl -i <interface> -r 1   # linuxptp; stamps every received packet
+```
+
+The setting does not survive a reboot. On EC2 the card can stamp only in a
+[precision time placement group](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html)
+(or one of the regions listed there), with an ENA driver built with
+`ENA_PHC_INCLUDE=1`. Then have chrony follow the card's clock, so that the two times can
+be compared: `refclock PHC /dev/ptp_ena poll 0 delay 0.000010 prefer`. A machine with a
+time card needs the same: its system clock and its network card's clock kept on it.
+
+To see what is being recorded:
+
+```bash
+tail -n 2000 "$(ls -t $CAPTURE_DATA_ROOT/spool/lane=kalshi/*/*.open | head -1)" \
+  | grep -o '"hardware_ns":[^,]*,"kernel_ns":[^,]*' | tail -3
+```
+
+`"hardware_ns":null` means the card is not stamping. No line at all means neither is.
+Card times have not been seen on real hardware yet, nor through a container's bridge
+network; kernel times have.
+
 ## Targeter scheduling
 
 The targeter is not a long-lived container. Cron or a systemd timer starts one

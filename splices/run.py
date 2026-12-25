@@ -138,6 +138,9 @@ def parse_args() -> argparse.Namespace:
                              "when its last one on the tape is this old, so that a reader "
                              "starting mid-tape or after a damaged window finds one. "
                              "0 turns it off.")
+    parser.add_argument("--packet-timestamps", choices=("auto", "off"), default="auto",
+                        help="Record when the network card and the kernel received each "
+                             "WebSocket message, as far as the machine can say (Linux).")
     arguments = parser.parse_args()
     if arguments.sockets is None:
         arguments.sockets = DEFAULT_SOCKETS if arguments.feed in MERGED_FEEDS else 1
@@ -160,6 +163,7 @@ async def main_async(arguments: argparse.Namespace) -> int:
         snapshot_max_age_seconds=arguments.snapshot_max_age_seconds,
         backoff=BackoffPolicy(maximum_seconds=arguments.backoff_max_seconds),
         target_poll_seconds=arguments.target_poll_seconds,
+        packet_timestamps=arguments.packet_timestamps == "auto",
     )
 
     task = asyncio.ensure_future(

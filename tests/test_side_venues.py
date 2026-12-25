@@ -159,7 +159,7 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
     @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
     async def test_handshake_error_does_not_disclose_key(self):
         from splices.predictfun.splice import PredictfunSplice
-        with patch("splices.predictfun.splice.connect", side_effect=ValueError(DUMMY)), \
+        with patch.object(PredictfunSplice, "connect_websocket", side_effect=ValueError(DUMMY)), \
                 self.assertNoLogs("predictfun", level="DEBUG"), self.assertRaises(ConnectionError) as caught:
             async with PredictfunSplice.open_connection(PredictfunSplice):
                 self.fail("unexpected connection")
@@ -177,6 +177,18 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
             '{"type":"M", "topic":"heartbeat","data":123}'])
 
     async def capture(self, venue, asset, frames):
+        from splices.common.arrival import StampedWebSocket
+        from tests.test_arrival import NumberedSocket
+
+        def stamped_socket(family, kind, protocol):
+            sock = NumberedSocket(family, kind, protocol)
+            sock.setblocking(False)
+            return sock
+
+        def open_socket(url, *, stamped, **options):
+            self.assertTrue(stamped)
+            return StampedWebSocket(url, options)
+
         received = []
         async def server(socket):
             if venue == "predictfun":
@@ -200,7 +212,9 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
             async with serve(server, "localhost", 0) as listener:
                 host, port, *_ = listener.sockets[0].getsockname()
                 splice.url = f"ws://[{host}]:{port}" if ":" in host else f"ws://{host}:{port}"
-                await asyncio.wait_for(splice.run(max_connections=1), 5)
+                with patch("splices.common.base.open_websocket", open_socket), \
+                        patch("splices.common.arrival.stamping_socket", stamped_socket):
+                    await asyncio.wait_for(splice.run(max_connections=1), 5)
             if venue == "hyperliquid":
                 self.assertEqual(received[-1], {"method": "ping"})
                 self.assertEqual(received[1]["subscription"], {"type": "l2", "c": asset})
@@ -210,7 +224,11 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
             tape = next(root.rglob("*.ndjson")).read_text()
             self.assertNotIn(DUMMY, tape + repr(splice))
             rows = [json.loads(line) for line in tape.splitlines()]
-            self.assertEqual([r["raw_payload"] for r in rows if r["kind"] == "venue_frame"], frames)
+            deliveries = [r for r in rows if r["kind"] == "venue_frame"]
+            self.assertEqual([r["raw_payload"] for r in deliveries], frames)
+            for delivery in deliveries:
+                self.assertEqual(delivery["envelope_version"], 3)
+                self.assertGreater(delivery["kernel_ns"], 0)
             self.assertTrue(list(root.rglob("*.seal.json")))
             for binary, args in [("indexer-finalize", [root / "spool", root / "canonical", "--expect-lane", venue]),
                                  ("indexer-canonical-audit", [root / "canonical"])]:
