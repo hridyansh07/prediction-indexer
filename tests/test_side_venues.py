@@ -13,6 +13,8 @@ from websockets.asyncio.server import serve
 
 from analysis.durable_http import DurableJsonClient
 from archive.storage import INDEPENDENT, LocalObjectStore
+from encoder import LogicalIdentity, StoredIdentity, decode_lines
+from replay.supervisor import normalizer_descriptor
 from splices.common.clock import CaptureClock
 from splices.common.spool import Spool
 from splices.run import build_splice
@@ -217,3 +219,23 @@ class SideCapture(unittest.IsolatedAsyncioTestCase):
                 if binary == "indexer-finalize":
                     self.assertTrue(json.loads(output)["finalized"][0]["certified"])
             self.assertEqual(json.loads(output)["evidence_records_verified"], len(rows))
+            request = {"version": 1, "canonical_root": str(root / "canonical"),
+                       "output_root": str(root / "derived"), "start_ns": clock(), "end_ns": clock() + 1}
+            response = subprocess.check_output([
+                "cargo", "run", "--quiet", "--manifest-path", ROOT / "engine/Cargo.toml",
+                "-p", "replay-normalizers", "--example", "materialize_range"], input=json.dumps(request).encode())
+            descriptor = normalizer_descriptor(json.loads(response)["normalizer"])
+            manifest_path = next((root / "derived").rglob("manifest.json"))
+            manifest = json.loads(manifest_path.read_text())
+            for name in ("bundle_sha256", "config_sha256"):
+                self.assertEqual(manifest["normalizer_" + name], descriptor[name])
+            events = manifest["events"]
+            with (manifest_path.parent / events["file"]).open("rb") as source:
+                children = [json.loads(line)["event"] for line in decode_lines(
+                    source, expected_logical=LogicalIdentity(**events["logical"]),
+                    expected_stored=StoredIdentity(**events["stored"]), max_line_bytes=65536)]
+            self.assertEqual([e["kind"] for e in children if e["kind"] != "control"], ["book"])
+            book = next(e["value"]["value"] for e in children if e["kind"] == "book")
+            self.assertEqual(book["instrument"], f"{venue}:{asset}")
+            self.assertEqual(book["bids"][0]["quantity"]["atoms"],
+                             2_000_000 if venue == "hyperliquid" else 2_409_000_000)

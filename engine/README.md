@@ -10,7 +10,7 @@ fee logic, deployment or scheduler.
 |---|---|---|
 | `replay-domain` | `crates/domain` | Exact numerics, closed event schema, canonical JSON, prepared mutation |
 | `canonical-normalizer` | `crates/normalize` | Canonical envelope decode and the `VenueAdapter` lifecycle |
-| `replay-normalizers` | `crates/replay-normalizers` | Kalshi, Polymarket and Limitless adapters; `materialize_range` example binary |
+| `replay-normalizers` | `crates/replay-normalizers` | Kalshi, Polymarket, Limitless, Hyperliquid and predict.fun adapters; `materialize_range` example binary |
 | `replay-materialize` | `crates/materialize` | Immutable derivative build, strict audit, pinned verified reader |
 | `replay-tape` | `crates/tape` | `DerivativeWalker`: window selection, scope filter, atomic groups |
 | `replay-risk` | `crates/risk` | `RiskEngine`: book reconstruction and immutable `RiskCut`s |
@@ -95,8 +95,23 @@ resets only its key.
   provenance.
 
 Normalizer bundles: `prediction-indexer/kalshi-normalizer/v8`,
-`polymarket-normalizer/v6`, `limitless-normalizer/v3` (parser versions in each
-module's `mod.rs`).
+`polymarket-normalizer/v6`, `limitless-normalizer/v3`, `hyperliquid-normalizer/v1`
+and `predictfun-normalizer/v1`. Both composite hashes change for **every** window,
+including windows without either new lane. Old three-adapter pins remain readable
+under their old identity. Rebuild derivatives and dependent caches for new runs;
+canonical inputs, receipts and old pinned results remain immutable.
+
+Hyperliquid `l2Book` and `l2.s` emit full depth. A window can start mid-epoch:
+until a full snapshot arrives, `l2_missing_snapshot` marks unplaceable diffs.
+Plain and bounded raw-DEFLATE updates remove previous positions before replacing
+by price. A coincident snapshot already covers that update. BBO is a separate
+one-level `hyperliquid:<coin>:bbo` book, never a depth replacement. The first
+nonempty trades batch per coin and epoch in each window is conservatively
+ignored as history, which can omit a live batch at a window boundary.
+
+predict.fun emits replacement books for index set 1, with exact two-place
+prices. Before domain conversion the adapter rounds decimal quantities to the
+nearest millionth, ties up. Status and `lastOrderSettled` never emit trades.
 
 ## Closed event contract
 
@@ -182,10 +197,10 @@ The seam rejects serde_json's private `Number`/`RawValue` object keys before
 deserialization.
 
 Production uses `replay-normalizers::CanonicalNormalizer::default()`: one
-derivative holds the decisions and source evidence of every Kalshi, Limitless and
-Polymarket delivery in its window. The venue adapters are private modules and
+derivative holds the decisions and source evidence of every supported venue
+delivery in its window. The venue adapters are private modules and
 cannot be wrapped as a public single-venue normalizer. Internal deliveries are
-explicit ignores, unknown envelope venues fail closed, and all three finish hooks
+explicit ignores, unknown envelope venues fail closed, and all five finish hooks
 run in order returning the first error. Zero children is an intentional ignore
 recorded in the sidecar. An expected reject produces both an exact-envelope
 sidecar record and one paired `NormalizationFault`; a normalizer error, panic,

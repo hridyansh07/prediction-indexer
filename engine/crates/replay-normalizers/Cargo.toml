@@ -9,6 +9,8 @@ autotests = false
 workspace = true
 
 [dependencies]
+base64 = "0.22"
+miniz_oxide = "0.8"
 canonical-normalizer = { workspace = true }
 chrono = { workspace = true }
 indexer-finalize = { workspace = true }

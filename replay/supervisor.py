@@ -76,6 +76,9 @@ def normalizer_descriptor(value):
             ("accept_additive_fields", "price_scale", "quantity_scale"),
         ),
     }
+    if len(value["venues"]) == 5:
+        for venue in ("hyperliquid", "predictfun"):
+            expected[venue] = (1, ("price_scale", "quantity_scale"))
     require(
         [entry.get("venue") if type(entry) is dict else None for entry in value["venues"]]
         == list(expected),

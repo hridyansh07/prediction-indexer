@@ -26,6 +26,7 @@ mod kalshi;
 mod lane;
 mod limitless;
 mod polymarket;
+mod side;
 
 // Keep the original single-adapter conformance assertions inside the crate;
 // external users can only construct the all-venue production normalizer.
@@ -103,6 +104,8 @@ pub struct CanonicalNormalizer {
     kalshi: kalshi::Kalshi,
     limitless: limitless::Limitless,
     polymarket: polymarket::Polymarket,
+    hyperliquid: side::Hyperliquid,
+    predictfun: side::Predictfun,
     identity: CanonicalNormalizerIdentity,
     descriptor: NormalizerDescriptor,
 }
@@ -124,14 +127,16 @@ impl CanonicalNormalizer {
         limitless: limitless::Limitless,
         polymarket: polymarket::Polymarket,
     ) -> Result<Self, NormalizerError> {
-        // This order is part of the identity contract, independent of finish
-        // order (Kalshi, Limitless, Polymarket).
+        let hyperliquid = side::Hyperliquid::default();
+        let predictfun = side::Predictfun;
         let identity = CanonicalNormalizerIdentity {
             identity_version: 1,
             venues: vec![
                 venue_identity(&kalshi),
                 venue_identity(&limitless),
                 venue_identity(&polymarket),
+                venue_identity(&hyperliquid),
+                venue_identity(&predictfun),
             ],
         };
         let descriptor = identity.descriptor()?;
@@ -139,6 +144,8 @@ impl CanonicalNormalizer {
             kalshi,
             limitless,
             polymarket,
+            hyperliquid,
+            predictfun,
             descriptor,
             identity,
         })
@@ -180,7 +187,7 @@ impl CanonicalNormalizerIdentity {
     }
 
     /// Returns the exact scales bound for one venue. Identity V1 is closed over
-    /// the three production adapters and every semantic adapter variable.
+    /// the ordered adapter set and every semantic adapter variable.
     pub fn scales(&self, venue: &str) -> Result<(u8, u8), NormalizerError> {
         self.validate()?;
         let identity = self
@@ -202,16 +209,21 @@ impl CanonicalNormalizerIdentity {
                 "unsupported normalizer identity version",
             ));
         }
-        let expected = ["kalshi", "limitless", "polymarket"];
-        if self.venues.len() != expected.len()
-            || self
-                .venues
-                .iter()
-                .map(|venue| venue.venue.as_str())
-                .ne(expected)
-        {
+        let expected = [
+            "kalshi",
+            "limitless",
+            "polymarket",
+            "hyperliquid",
+            "predictfun",
+        ];
+        let names = self
+            .venues
+            .iter()
+            .map(|v| v.venue.as_str())
+            .collect::<Vec<_>>();
+        if names != expected && names != expected[..3] {
             return Err(NormalizerError::new(
-                "normalizer identity must contain ordered kalshi, limitless, polymarket venues",
+                "normalizer identity must contain the ordered legacy or current venues",
             ));
         }
         for venue in &self.venues {
@@ -222,7 +234,7 @@ impl CanonicalNormalizerIdentity {
                 "kalshi" if venue.config.schema_version == 2 => {
                     ["price_scale", "quantity_scale"].as_slice()
                 }
-                "limitless" if venue.config.schema_version == 1 => {
+                "limitless" | "hyperliquid" | "predictfun" if venue.config.schema_version == 1 => {
                     ["price_scale", "quantity_scale"].as_slice()
                 }
                 "polymarket" if venue.config.schema_version == 1 => {
@@ -310,10 +322,14 @@ impl Normalize for CanonicalNormalizer {
             Venue::Internal => Ok(Normalization::Ignored {
                 reason_code: "internal_venue".to_owned(),
             }),
-            // Recorded on its own tape; nothing here reads it yet.
-            Venue::Hyperliquid | Venue::Predictfun => Ok(Normalization::Ignored {
-                reason_code: format!("{}_not_normalized", envelope.venue.as_str()),
-            }),
+            Venue::Hyperliquid => {
+                let result = normalize_with_adapter(&mut self.hyperliquid, source)?;
+                if matches!(result, Normalization::Reject(_)) {
+                    self.hyperliquid.invalidate_depth();
+                }
+                Ok(result)
+            }
+            Venue::Predictfun => normalize_with_adapter(&mut self.predictfun, source),
             Venue::Txline => Ok(Normalization::Ignored {
                 reason_code: "txline_not_normalized".to_owned(),
             }),
@@ -326,6 +342,8 @@ impl Normalize for CanonicalNormalizer {
             || self.limitless.finish(),
             || self.polymarket.finish(),
         )
+        .and(self.hyperliquid.finish())
+        .and(self.predictfun.finish())
     }
 }
 
@@ -355,13 +373,17 @@ mod composite_tests {
     use std::cell::RefCell;
 
     fn source(venue: &str, payload: serde_json::Value) -> JoinedCanonicalRecord {
+        in_epoch(venue, payload, "e")
+    }
+
+    fn in_epoch(venue: &str, payload: serde_json::Value, epoch: &str) -> JoinedCanonicalRecord {
         let payload = payload.to_string();
         let envelope = format!(
             "{}\n",
             json!({
                 "envelope_version":2,"delivery_index":1,"record_id":"r",
                 "visible_ns":1,"monotonic_ns":1,"venue":venue,
-                "stream":"public_book","connection_epoch":"e","local_counter":1,
+                "stream":"public_book","connection_epoch":epoch,"local_counter":1,
                 "source_cursor":{"type":"unsequenced","counter":1},
                 "kind":"venue_frame","raw_payload":payload,
             })
@@ -384,6 +406,107 @@ mod composite_tests {
             content_hash: Sha256::from_bytes(*ContentHash::hash(payload.as_bytes()).as_bytes()),
             continuity: ContinuityVerdict::UnsequencedVenue,
         }
+    }
+
+    #[test]
+    fn position_removals_precede_price_replacement_and_quotes_do_not_replace_depth() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use replay_domain::{BookEvent, SegmentEvent};
+        let mut n = CanonicalNormalizer::default();
+        let mut feed = |payload| n.normalize(&source("hyperliquid", payload)).unwrap();
+        let diff = json!({"c":"#120","t":2,"r":[[0],[]],"l":[[{"p":"0.3","s":"7"},{"p":"0.45","s":"9"}],[]]});
+        assert!(matches!(
+            feed(json!({"channel":"l2","data":{"u":diff}})),
+            Normalization::Ignored { .. }
+        ));
+        feed(
+            json!({"channel":"l2","data":{"s":{"coin":"#120","time":1,"levels":[[{"px":"0.4","sz":"2"},{"px":"0.3","sz":"3"}],[{"px":"0.6","sz":"4"}]]}}}),
+        );
+        let book = |result| {
+            let Normalization::Events(mut events) = result else {
+                panic!("missing book")
+            };
+            let SegmentEvent::Book(BookEvent::Full(book)) = events.remove(0) else {
+                panic!("expected full depth")
+            };
+            book
+        };
+        let quote = book(feed(
+            json!({"channel":"bbo","data":{"coin":"#120","time":2,"bbo":[null,{"px":"0.7","sz":"1"}]}}),
+        ));
+        assert_eq!(quote.instrument().as_str(), "hyperliquid:#120:bbo");
+        assert!(quote.bids().is_empty());
+        let plain = book(feed(json!({"channel":"l2","data":{"u":diff}})));
+        assert_eq!(
+            plain
+                .bids()
+                .iter()
+                .map(|l| (l.price().atoms(), l.quantity().atoms()))
+                .collect::<Vec<_>>(),
+            [(45_000_000, 9_000_000), (30_000_000, 7_000_000)]
+        );
+        let raw = json!({"c":"#120","t":3,"r":[[1],[]],"l":[[],[]]}).to_string();
+        let c = STANDARD.encode(miniz_oxide::deflate::compress_to_vec(raw.as_bytes(), 6));
+        let compressed = book(feed(json!({"channel":"l2","data":{"c":c}})));
+        assert_eq!(compressed.bids(), &plain.bids()[..1]);
+        assert_eq!(compressed.asks()[0].price().atoms(), 60_000_000);
+        assert!(matches!(
+            feed(json!({"channel":"l2","data":{"c":"!"}})),
+            Normalization::Reject(_)
+        ));
+        assert!(matches!(
+            feed(json!({"channel":"l2","data":{"u":diff}})),
+            Normalization::Ignored { .. }
+        ));
+    }
+
+    #[test]
+    fn trade_history_is_per_coin_and_per_connection() {
+        let mut n = CanonicalNormalizer::default();
+        for epoch in ["first", "reconnect"] {
+            for coin in ["#120", "#121"] {
+                let trade = json!({"coin":coin,"side":"B","px":"0.44","sz":"3","time":15});
+                let record = in_epoch(
+                    "hyperliquid",
+                    json!({"channel":"trades","data":[trade,trade]}),
+                    epoch,
+                );
+                assert_eq!(
+                    n.normalize(&record).unwrap(),
+                    Normalization::Ignored {
+                        reason_code: "trade_backlog".into()
+                    }
+                );
+                let Normalization::Events(events) = n.normalize(&record).unwrap() else {
+                    panic!("live trades")
+                };
+                assert_eq!(events.len(), 2);
+                assert!(matches!(events[0], replay_domain::SegmentEvent::Trade(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn predict_rounds_only_sizes_and_never_derives_trades() {
+        let mut n = CanonicalNormalizer::default();
+        let mut message = json!({"type":"M","topic":"predictOrderbook/42","data":{"marketId":42,"lastOrderSettled":{"price":"0.2"},"bids":[[0.41,1.0000005]],"asks":[[0.55,1.00000049]]}});
+        let Normalization::Events(events) =
+            n.normalize(&source("predictfun", message.clone())).unwrap()
+        else {
+            panic!("missing book")
+        };
+        let [replay_domain::SegmentEvent::Book(replay_domain::BookEvent::Full(book))] =
+            events.as_slice()
+        else {
+            panic!("expected one book")
+        };
+        assert_eq!(book.bids()[0].quantity().atoms(), 1_000_001);
+        assert_eq!(book.asks()[0].quantity().atoms(), 1_000_000);
+        message["data"]["bids"][0][0] = json!(0.411);
+        assert!(matches!(
+            n.normalize(&source("predictfun", message)).unwrap(),
+            Normalization::Reject(_)
+        ));
     }
 
     #[test]
@@ -416,7 +539,13 @@ mod composite_tests {
                 .iter()
                 .map(|venue| venue.venue.as_str())
                 .collect::<Vec<_>>(),
-            ["kalshi", "limitless", "polymarket"]
+            [
+                "kalshi",
+                "limitless",
+                "polymarket",
+                "hyperliquid",
+                "predictfun"
+            ]
         );
         assert_eq!(
             default
@@ -428,15 +557,21 @@ mod composite_tests {
             [
                 kalshi::PARSER_VERSION,
                 limitless::PARSER_VERSION,
-                polymarket::PARSER_VERSION
+                polymarket::PARSER_VERSION,
+                1,
+                1
             ]
         );
+        let mut legacy = default.identity().clone();
+        legacy.venues.truncate(3);
+        let old = legacy.descriptor().unwrap();
+        assert_ne!(default.descriptor(), &old);
         assert_eq!(
-            default.descriptor().bundle_sha256.as_hex(),
+            old.bundle_sha256.as_hex(),
             "44339a405d447d262f0b48442faa8e055a6bdb31ad1f0edc1d7902190df88cea"
         );
         assert_eq!(
-            default.descriptor().config_sha256.as_hex(),
+            old.config_sha256.as_hex(),
             "ed4d4760f2caf452d4628737da14a305bf4291f294bab66339e46e9f7331ecd0"
         );
         let changed = CanonicalNormalizer::new(
