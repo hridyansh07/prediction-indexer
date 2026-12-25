@@ -144,7 +144,9 @@ def polymarket_events(start: datetime = START, *, home: str = "Alder", away: str
 
     return [
         item("p-ml", f"{home} vs. {away}", [
-            polymarket_market("p-home", home), polymarket_market("p-away", away),
+            polymarket_market("p-home", home),
+            polymarket_market("p-draw", f"Draw ({home} vs. {away})"),
+            polymarket_market("p-away", away),
         ]),
         item("p-more", f"{home} vs. {away} - More Markets", [
             polymarket_market("p-spread", f"{home} (-1.5)", (home, away)),
@@ -197,6 +199,37 @@ class SoccerCase(unittest.TestCase):
 
     def codes(self, snapshot: CatalogSnapshot) -> list[str]:
         return [item.code for item in snapshot.classification_diagnostics]
+
+
+class PolymarketDrawTests(SoccerCase):
+    """Polymarket labels the draw `Draw (Home vs. Away)`, never a bare `Draw`."""
+
+    def sides(self, events: list[dict]) -> dict[str, str | None]:
+        return {
+            item.venue_market_id: item.parameters.get("side")
+            for item in self.polymarket(events).markets
+            if item.canonical_class == "soccer.moneyline_3way"
+        }
+
+    def test_the_draw_is_kept_and_is_neither_team_winning(self) -> None:
+        for home, away in (
+            ("Alder", "Birch"),
+            ("Alder (UAE)", "Birch SSC"),
+            ("Alder Wanderers FC", "FC Birch United"),
+            ("1. Älder 04", "Birch & Cedar"),
+        ):
+            with self.subTest(home=home, away=away):
+                self.assertEqual(
+                    self.sides(polymarket_events(home=home, away=away)),
+                    {"p-home": "home", "p-draw": "draw", "p-away": "away"},
+                )
+
+    def test_a_draw_naming_another_fixture_is_not_this_games_draw(self) -> None:
+        for label in ("Draw (Alder vs. Cedar)", "Draw (Alder)", "Draw at halftime (Alder vs. Birch)", "No draw"):
+            with self.subTest(label=label):
+                events = polymarket_events()
+                events[0]["markets"][1] = polymarket_market("p-draw", label)
+                self.assertEqual(self.sides(events), {"p-home": "home", "p-away": "away"})
 
 
 class SoccerMatchTests(SoccerCase):
@@ -252,6 +285,7 @@ class SoccerMatchTests(SoccerCase):
         self.assertEqual(equivalent, {
             ("kalshi:KXCUPGAME-F1-ALD#claim=0", "polymarket:p-home#claim=0"),
             ("kalshi:KXCUPGAME-F1-BIR#claim=0", "polymarket:p-away#claim=0"),
+            ("kalshi:KXCUPGAME-F1-TIE#claim=0", "polymarket:p-draw#claim=0"),
             ("kalshi:KXCUPSPREAD-F1-ALD2#claim=0", "polymarket:p-spread#claim=0"),
             ("kalshi:KXCUPTOTAL-F1-3#claim=0", "polymarket:p-total#claim=0"),
             ("kalshi:KXCUPBTTS-F1-BTTS#claim=0", "polymarket:p-btts#claim=0"),

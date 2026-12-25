@@ -147,7 +147,8 @@ discovery horizon and post-start retention, nested markets retained. Base,
 more-markets and exact-score fragments are inputs; halftime, first/second half,
 first-team-to-score and corners fragments are rejected. A moneyline child must
 name a participant or draw (or expose a matching multi-outcome set); the parent
-`vs` title alone is not enough. Activation precedence for esports is
+`vs` title alone is not enough. The draw is labelled `Draw (Home vs. Away)` and
+counts only when both names are the event's own participants. Activation precedence for esports is
 `eventStartTime`, `startTime`, `endDate`. `volume_total_usd` is `volumeNum`.
 Subscribes by CLOB token ID.
 
