@@ -12,7 +12,7 @@ from analysis.storage import decoded_zstd_file
 from encoder import CodecError
 from targeter.targets import Target, TargetsError
 from targeter.v2.continuity import ContinuityError, ContinuityOrigin, load_continuity_bundles
-from targeter.v2.models import SUPPORTED_VENUES, parse_timestamp
+from targeter.v2.models import ALL_VENUES, SIDE_VENUES, SUPPORTED_VENUES, parse_timestamp
 from targeter.v2.registry import Strategy
 from targeter.v2.run_archive import (
     RunArchiveError,
@@ -123,8 +123,8 @@ def selection_report(run_directory: Path, strategy: Strategy) -> dict[str, Any]:
         raise PublicationError("publication requires complete catalog summaries")
     catalog_venues = [summary.get("venue") for summary in catalogs]
     if (
-        len(catalog_venues) != len(SUPPORTED_VENUES)
-        or set(catalog_venues) != set(SUPPORTED_VENUES)
+        len(catalog_venues) != len(strategy.target_budgets)
+        or set(catalog_venues) != set(strategy.target_budgets)
     ):
         raise PublicationError("publication requires exactly one catalog for every supported venue")
     selection = report.get("selection")
@@ -139,7 +139,7 @@ def selection_report(run_directory: Path, strategy: Strategy) -> dict[str, Any]:
     ):
         raise PublicationError("selection report has invalid selected bundle identifiers")
     targets = selection.get("targets")
-    if not isinstance(targets, dict) or set(targets) != set(SUPPORTED_VENUES):
+    if not isinstance(targets, dict) or set(targets) != set(strategy.target_budgets):
         raise PublicationError("selection report targets must name every supported venue")
     return report
 
@@ -220,7 +220,7 @@ def targets_from_report(
             if (
                 not isinstance(target_id, str)
                 or not target_id
-                or venue not in SUPPORTED_VENUES
+                or venue not in ALL_VENUES
                 or not target_id.startswith(str(venue) + ":")
                 or not isinstance(subscription_ids, list)
                 or not subscription_ids
@@ -262,7 +262,10 @@ def targets_from_report(
                 activation_at.timestamp() + strategy.terminal_clamp_seconds
             )
         )
-        all_terminal = all(probe["state"] == "terminal" for probe in probes)
+        all_terminal = all(
+            target["terminal_probe"]["state"] == "terminal"
+            for target in bundle["targets"] if target["venue"] in SUPPORTED_VENUES
+        )
         disposition = dispositions[bundle_id]
         expected_retirement = (
             "terminal_clamp_elapsed"
@@ -311,6 +314,7 @@ def targets_from_report(
         venue: set() for venue in strategy.target_budgets
     }
     expected_trimmed: set[str] = set()
+    side_drops = set()
     protected_count = 0
     for _negative_score, bundle_id, bundle in protected:
         increments = {
@@ -320,7 +324,7 @@ def targets_from_report(
                 if target.get("venue") == venue
                 and target.get("target_id") not in selected_protected_ids[venue]
             )
-            for venue in strategy.target_budgets
+            for venue in SUPPORTED_VENUES
         }
         if protected_count >= strategy.maximum_bundles or any(
             budget_used[venue] + count > strategy.target_budgets[venue]
@@ -329,9 +333,16 @@ def targets_from_report(
             expected_trimmed.add(bundle_id)
             continue
         protected_count += 1
+        if bundle_id in retained_bundle_ids:
+            for venue in SIDE_VENUES:
+                count = sum(len(t["subscription_ids"]) for t in bundle["targets"] if t["venue"] == venue)
+                if count + budget_used.get(venue, 0) > strategy.target_budgets.get(venue, 0):
+                    side_drops.add((bundle_id, venue))
         for target in bundle["targets"]:
             venue = target.get("venue")
             target_id = target.get("target_id")
+            if venue in SIDE_VENUES and (bundle_id not in retained_bundle_ids or (bundle_id, venue) in side_drops):
+                continue
             if venue in selected_protected_ids and target_id not in selected_protected_ids[venue]:
                 selected_protected_ids[venue].add(target_id)
                 budget_used[venue] += len(target["subscription_ids"])
@@ -359,6 +370,7 @@ def targets_from_report(
         if retained is not None:
             eligible_market_ids = [
                 target.get("target_id") for target in retained.get("targets", [])
+                if (bundle_id, target["venue"]) not in side_drops
             ]
         elif candidate is not None and candidate.get("eligible") is True:
             eligible_market_ids = candidate.get("eligible_market_ids")
@@ -376,14 +388,14 @@ def targets_from_report(
         selected_candidate_markets[bundle_id] = frozenset(eligible_market_ids)
     report_object = selection_report_object(receipt)
     current_origin = _current_origin(report, receipt)
-    by_venue: dict[str, list[Target]] = {venue: [] for venue in SUPPORTED_VENUES}
+    by_venue: dict[str, list[Target]] = {venue: [] for venue in strategy.target_budgets}
     bundle_venues: dict[str, set[str]] = {bundle_id: set() for bundle_id in bundle_ids}
     selected_market_ids: dict[str, set[str]] = {bundle_id: set() for bundle_id in bundle_ids}
     origin_by_bundle: dict[str, ContinuityOrigin] = {}
     base_by_bundle: dict[str, str | None] = {}
     seen_target_ids: set[str] = set()
 
-    for venue in SUPPORTED_VENUES:
+    for venue in strategy.target_budgets:
         raw_targets = selection["targets"].get(venue)
         if not isinstance(raw_targets, list):
             raise PublicationError(f"selection targets for {venue} must be an array")
@@ -443,7 +455,8 @@ def targets_from_report(
                 raise PublicationError(
                     f"selection target {target_id!r} disagrees with retained continuity evidence"
                 )
-            bundle_venues[bundle_id].add(venue)
+            if venue in SUPPORTED_VENUES:
+                bundle_venues[bundle_id].add(venue)
             selected_market_ids[bundle_id].add(target_id)
             continuity_score = raw.get("continuity_score", 0.0)
             if (
@@ -508,6 +521,8 @@ def targets_from_report(
                         f"subscription id {asset_id!r} has conflicting selection provenance"
                     )
                 seen_assets[asset_id] = target
+        if venue in SIDE_VENUES and len(seen_assets) > strategy.target_budgets[venue]:
+            raise PublicationError("side venue budget exceeded")
         by_venue[venue] = sorted(seen_assets.values(), key=lambda item: item.asset_id)
 
     terminal_empty = (
@@ -540,7 +555,7 @@ def targets_from_report(
             )
     if (
         not terminal_empty
-        and len({venue for venue, targets in by_venue.items() if targets}) < strategy.minimum_venues
+        and len({venue for venue, targets in by_venue.items() if targets and venue in SUPPORTED_VENUES}) < strategy.minimum_venues
     ):
         raise PublicationError("publication has fewer than the configured minimum venues")
     return by_venue
@@ -643,7 +658,7 @@ def catalog_markets(
     """Read the archived catalogue boundary used to produce subscriptions."""
     catalogs: dict[str, dict[str, dict[str, Any]]] = {}
     suffix = ".ndjson.zst" if report.get("artifact_format") == "zstd" else ".ndjson"
-    for venue in SUPPORTED_VENUES:
+    for venue in report["selection"]["targets"]:
         name = f"catalog_{venue}_markets{suffix}"
         path = Path(run_directory) / name
         item = next((candidate for candidate in receipt.objects if candidate.file == name), None)

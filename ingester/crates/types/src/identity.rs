@@ -36,6 +36,8 @@ wire_enum!(Venue, "venue", {
     Kalshi     => "kalshi",
     Limitless  => "limitless",
     Txline     => "txline",
+    Hyperliquid => "hyperliquid",
+    Predictfun => "predictfun",
     Internal   => "internal",
 });
 
@@ -181,6 +183,8 @@ mod tests {
             Venue::Kalshi,
             Venue::Limitless,
             Venue::Txline,
+            Venue::Hyperliquid,
+            Venue::Predictfun,
             Venue::Internal,
         ] {
             assert_eq!(Venue::from_wire(venue.as_str()), Some(venue));

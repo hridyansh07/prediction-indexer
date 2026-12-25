@@ -120,7 +120,7 @@ class TargeterV2DeploymentTests(unittest.TestCase):
         self.assertNotIn("targets_polymarket.json", compose)
         self.assertNotIn("targets_limitless.json", compose)
         self.assertNotIn("targets_kalshi.json", compose)
-        self.assertEqual(compose.count("/live/targeter-v2/current.json"), 6)
+        self.assertEqual(compose.count("/live/targeter-v2/current.json"), 10)
 
     def test_limitless_is_neither_run_nor_waited_for(self) -> None:
         # A lane that is expected but never runs makes every window incomplete.

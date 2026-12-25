@@ -31,19 +31,26 @@ class _PooledJsonClient(RetryingJsonClient):
         self, request: Request, timeout_seconds: float
     ) -> tuple[int, dict[str, str], bytes]:
         try:
-            with self._session.get(
+            with self._session.request(
+                request.get_method(),
                 request.full_url,
                 headers=dict(request.header_items()),
+                data=request.data,
+                allow_redirects=not request.has_header("X-api-key"),
                 timeout=timeout_seconds,
             ) as response:
                 body = response.content
                 if not 200 <= response.status_code < 300:
+                    if request.has_header("X-api-key"):
+                        raise HttpRequestError(f"HTTP {response.status_code} for authenticated catalogue")
                     detail = body.decode("utf-8", errors="replace")[:500]
                     raise HttpRequestError(
                         f"HTTP {response.status_code} for {request.full_url}: {detail}"
                     )
                 return response.status_code, dict(response.headers), body
         except requests.RequestException as error:
+            if request.has_header("X-api-key"):
+                raise TransientHttpError("authenticated catalogue unavailable") from None
             raise TransientHttpError(
                 f"Network error for {request.full_url}: {error}"
             ) from error

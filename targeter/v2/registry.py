@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from targeter.v2.models import canonical_participant
+from targeter.v2.models import ALL_VENUES, SIDE_VENUES, canonical_participant
 
 
 class StrategyError(ValueError):
@@ -192,6 +192,7 @@ class Strategy:
     catalogue_version: int = 0
     catalogue_sha256: str = ""
     catalogue_source: str = ""
+    side_catalogue: Mapping[str, Any] | None = None
 
     @property
     def uses_selection_config(self) -> bool:
@@ -945,9 +946,9 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
     if (
         not isinstance(budgets, dict)
         or not {"kalshi", "polymarket"} <= set(budgets)
-        or not set(budgets) <= {"kalshi", "polymarket", "limitless"}
+        or not set(budgets) <= set(ALL_VENUES)
     ):
-        raise StrategyError("target_budgets must name kalshi and polymarket, and may name limitless")
+        raise StrategyError("target_budgets must name kalshi and polymarket, with only supported optional venues")
     if any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 0
         for value in budgets.values()
@@ -956,6 +957,17 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
     # A venue left out is not captured. It keeps an entry, because every report
     # and generation names all supported venues, but it is never asked.
     target_budgets = {"limitless": 0, **budgets}
+    side_catalogue = None
+    digest = catalogue.sha256
+    if set(budgets).intersection(SIDE_VENUES):
+        if budgets.get("hyperliquid", 0) > 250:
+            raise StrategyError("hyperliquid budget exceeds 250 coins")
+        for venue in SIDE_VENUES:
+            target_budgets.setdefault(venue, 0)
+        side_catalogue, data = _read_json_object(
+            DEFAULT_CATALOGUE_PATH.with_name("side_catalogue.json"), "side catalogue"
+        )
+        digest = hashlib.sha256(bytes.fromhex(digest) + data).hexdigest()
 
     version = document.get("version", 1)
     if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
@@ -999,6 +1011,7 @@ def load_strategy(path: Path, *, catalogue_path: Path = DEFAULT_CATALOGUE_PATH) 
         maximum_markets=maximum_markets,
         ranking=ranking,
         catalogue_version=catalogue.version,
-        catalogue_sha256=catalogue.sha256,
+        catalogue_sha256=digest,
+        side_catalogue=side_catalogue,
         catalogue_source=catalogue.source_path,
     )

@@ -12,6 +12,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 SUPPORTED_VENUES = ("kalshi", "polymarket", "limitless")
+SIDE_VENUES = ("hyperliquid", "predictfun")
+ALL_VENUES = SUPPORTED_VENUES + SIDE_VENUES
 
 # Series lengths whose outcome space the mask engine can enumerate exhaustively.
 SUPPORTED_BEST_OF = frozenset({1, 3, 5, 7, 9})
@@ -171,7 +173,7 @@ class TargeterDiagnostic:
     details: Mapping[str, object]
 
     def __post_init__(self) -> None:
-        if not self.code or self.venue not in SUPPORTED_VENUES or not self.source_ref:
+        if not self.code or self.venue not in ALL_VENUES or not self.source_ref:
             raise ValueError("diagnostic identity is invalid")
         if self.severity not in {"warning", "error"}:
             raise ValueError("diagnostic severity is unsupported")
@@ -210,7 +212,7 @@ class CanonicalEvent:
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.venue not in SUPPORTED_VENUES:
+        if self.venue not in ALL_VENUES:
             raise ValueError(f"unsupported venue: {self.venue}")
         if not self.venue_event_id:
             raise ValueError("venue_event_id is required")
@@ -333,7 +335,7 @@ class CanonicalMarket:
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.venue not in SUPPORTED_VENUES:
+        if self.venue not in ALL_VENUES:
             raise ValueError(f"unsupported venue: {self.venue}")
         if not self.venue_market_id or not self.venue_event_id:
             raise ValueError("market and event identifiers are required")
@@ -406,7 +408,7 @@ class CatalogSnapshot:
     requests: int = 0
 
     def __post_init__(self) -> None:
-        if self.venue not in SUPPORTED_VENUES:
+        if self.venue not in ALL_VENUES:
             raise ValueError(f"unsupported venue: {self.venue}")
         if any(event.venue != self.venue for event in self.events) or any(
             market.venue != self.venue for market in self.markets
@@ -476,7 +478,7 @@ class EventBundle:
 
     @property
     def venues(self) -> tuple[str, ...]:
-        return tuple(sorted({event.venue for event in self.events}))
+        return tuple(sorted({event.venue for event in self.events if event.venue in SUPPORTED_VENUES}))
 
     @property
     def observed_formats(self) -> tuple[int, ...]:

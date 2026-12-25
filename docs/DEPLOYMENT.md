@@ -1,12 +1,24 @@
 # Docker Compose deployment
 
-Three Compose files, three independent deployments:
+Compose files and overlays:
 
 | File | Deploys | Image(s) |
 |---|---|---|
 | `compose.yaml` | Capture: targeter, splices, ingester, finalizer, archiver, reapers | `docker/python.Dockerfile` (capture), `docker/ingester.Dockerfile` (Rust ingester/finalizer), `docker/txline.Dockerfile` (TxLINE recorder) |
 | `compose.targeter-v2.yaml` | Overlay with the Targeter v2 run-retention and integrity services (`ops` profile) | capture image |
+| `compose.side-venues.yaml` | Isolated sports project: targeter, Hyperliquid, predict.fun and two-lane finalizer | capture and ingester images |
 | `compose.universe.yaml` | Event Universe read API, its one-shot jobs, and the optional Caddy TLS edge (`edge` profile) | `docker/universe.Dockerfile` |
+
+The base profiles `hyperliquid` and `predictfun` are off by default and do
+not change the base finalizer. For the second deployment use Compose with
+`!reset` support, `-p prediction-indexer-side -f compose.yaml -f compose.side-venues.yaml`.
+Pre-create writable `SIDE_CAPTURE_DATA_ROOT` and `SIDE_ARCHIVE_ROOT` separately
+from the main roots. The side pointer lives under `live/targeter-v2` in the
+side data root. Set a distinct `SIDE_ARCHIVE_STORE_ID` and, for GCS, a dedicated
+`SIDE_ARCHIVE_GCS_BUCKET`. Backend and durability settings still apply. Supply
+`PREDICT_FUN_KEY` only to the targeter and predict.fun splice. Schedule the
+one-shot side targeter separately every ten minutes. Archive side spool and
+canonical data separately with the usual archive commands against side roots.
 
 The capture deployment is one process per container and one writer per spool
 lane. Containers share files, not sockets:

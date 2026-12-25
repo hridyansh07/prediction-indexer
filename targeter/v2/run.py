@@ -38,7 +38,6 @@ from targeter.v2.continuity import (
 )
 from targeter.v2.models import (
     CatalogSnapshot,
-    SUPPORTED_VENUES,
     isoformat,
     parse_timestamp,
 )
@@ -261,7 +260,7 @@ def run_shadow(
             if client is None:
                 resources.callback(http.close)
         if client is None:
-            executor = resources.enter_context(ThreadPoolExecutor(max_workers=3))
+            executor = resources.enter_context(ThreadPoolExecutor(max_workers=len(clients)))
         if live_root is not None:
             (
                 continuity_bundles,
@@ -327,7 +326,7 @@ def run_shadow(
     # positive evidence that nothing was subscribed rather than a missing file.
     observed_at = isoformat(now)
     target_record_diagnostics: dict[str, list[str]] = {}
-    for venue in SUPPORTED_VENUES:
+    for venue in strategy.target_budgets:
         rows, diagnostics = target_record_rows(
             run_id=run_id,
             observed_at=observed_at,
@@ -359,8 +358,8 @@ def run_shadow(
     catalog_venues = [catalog.venue for catalog in catalogs]
     input_complete = (
         not failures
-        and len(catalog_venues) == len(SUPPORTED_VENUES)
-        and set(catalog_venues) == set(SUPPORTED_VENUES)
+        and len(catalog_venues) == len(strategy.target_budgets)
+        and set(catalog_venues) == set(strategy.target_budgets)
         and all(catalog.complete for catalog in catalogs)
     )
     record["input_complete"] = input_complete

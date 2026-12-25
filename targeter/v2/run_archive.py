@@ -37,7 +37,7 @@ from encoder import (
     logical_identity_of,
     stored_identity_of,
 )
-from targeter.v2.models import SUPPORTED_VENUES, parse_timestamp
+from targeter.v2.models import ALL_VENUES, SUPPORTED_VENUES, parse_timestamp
 from targeter.v2.manifest import RunManifestError, parse_run_manifest
 
 RUN_MANIFEST_VERSION = 2
@@ -294,7 +294,10 @@ def _artifact_inventory(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     # Target records are written for every supported venue, not only the ones
     # that produced a catalogue: a venue that discovered nothing still has to be
     # distinguishable from a venue whose artifact went missing.
-    records = {f"target_records_{venue}{suffix}" for venue in SUPPORTED_VENUES}
+    venues = report.get("selection", {}).get("targets", SUPPORTED_VENUES)
+    if set(venues) not in (set(SUPPORTED_VENUES), set(ALL_VENUES)):
+        raise RunArchiveError("invalid target venue inventory")
+    records = {f"target_records_{venue}{suffix}" for venue in venues}
     # A run committed by the previous build carries an inventory naming none of
     # them, and a run is archived by whichever build is deployed when its turn
     # comes -- after an upgrade, this one. Demanding them of a report written
@@ -303,17 +306,13 @@ def _artifact_inventory(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     # accepted; a partial set is an inventory that really is incomplete and
     # still fails. `_legacy_artifact_names` carries the same tolerance for the
     # format one generation further back.
-    if set(raw) & records:
+    if set(raw) & records or set(venues) == set(ALL_VENUES):
         expected |= records
     catalogues = report.get("catalogs")
     if not isinstance(catalogues, list):
         raise RunArchiveError("selection report catalogs must be an array")
     for summary in catalogues:
-        if not isinstance(summary, dict) or summary.get("venue") not in {
-            "kalshi",
-            "polymarket",
-            "limitless",
-        }:
+        if not isinstance(summary, dict) or summary.get("venue") not in venues:
             raise RunArchiveError("selection report has an invalid catalog summary")
         venue = str(summary["venue"])
         expected.update(

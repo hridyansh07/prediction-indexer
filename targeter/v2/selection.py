@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping
 
 from targeter.v2.continuity import ContinuityBundle, TerminalState
 from targeter.v2.models import (
+    SIDE_VENUES,
     SUPPORTED_BEST_OF,
     SUPPORTED_VENUES,
     CatalogSnapshot,
     CanonicalMarket,
     EventBundle,
+    canonical_participant,
     format_observation,
     isoformat,
 )
 from targeter.v2.matching import MatchRejection, match_events
+from targeter.v2.parsing.leagues import dominant, team_pairings
 from targeter.v2.relationships import RelationshipAnalysis, derive_bundle_relationships, validate_esports_market
 from targeter.v2.registry import RankingKey, Strategy
 from targeter.v2.rules import RuleAssessment, assess_rules
@@ -581,6 +584,45 @@ def _ranking_key(candidate: Candidate) -> tuple[float, float, float, float, date
     )
 
 
+def _side_matches(snapshots, bundles, strategy):
+    """Resolve each venue independently against already fixed fixtures."""
+    aliases = dict(strategy.participant_aliases)
+    for name, variants in (strategy.side_catalogue or {}).get("participant_aliases", {}).items():
+        for variant in variants:
+            aliases[canonical_participant(variant)] = canonical_participant(name)
+
+    def pair(keys):
+        return sorted(aliases.get(key, key) for key in keys)
+
+    groups, rejected = {}, []
+    for snapshot in snapshots:
+        if snapshot.venue not in SIDE_VENUES:
+            continue
+        for event in snapshot.events:
+            matches = []
+            for bundle in bundles:
+                if (event.sport != bundle.sport or
+                        abs((event.activation_at - bundle.activation_at).total_seconds()) > strategy.event_time_tolerance_seconds):
+                    continue
+                if event.league_family:
+                    reference = next((e for e in bundle.events if e.venue == "kalshi"), None)
+                    if reference and event.league_family == reference.league_family:
+                        matches.extend((bundle, strength) for _, strength in
+                                       team_pairings(event.participant_variants, reference.participant_variants))
+                elif event.sport == "soccer" and pair(event.participant_keys) == pair(bundle.participant_keys):
+                    matches.append((bundle, (1, 1)))
+            chosen = dominant(matches)
+            if chosen is None:
+                rejected.append(MatchRejection(event.sport, event.participant_keys,
+                    (f"{event.venue}:{event.venue_event_id}",),
+                    "side_ambiguous" if matches else "side_no_anchor"))
+                continue
+            bundle = matches[chosen][0]
+            markets = tuple(m for m in snapshot.markets if m.venue_event_id == event.venue_event_id)
+            groups.setdefault((bundle.bundle_id, event.venue), []).append((event, markets))
+    return groups, rejected
+
+
 def select_targets(
     catalogs: Iterable[CatalogSnapshot],
     *,
@@ -591,7 +633,7 @@ def select_targets(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     snapshots = tuple(catalogs)
     bundles, match_rejections = match_events(
-        snapshots,
+        (snapshot for snapshot in snapshots if snapshot.venue in SUPPORTED_VENUES),
         tolerance_seconds=strategy.event_time_tolerance_seconds,
         minimum_venues=strategy.minimum_venues,
         participant_aliases=dict(strategy.participant_aliases),
@@ -645,6 +687,7 @@ def select_targets(
                 "source_ref": target.source_ref,
             }
             for target in bundle.targets
+            if target.venue in SUPPORTED_VENUES
         }
         if (
             current is not None
@@ -652,6 +695,7 @@ def select_targets(
             and not any(
                 target.probe.state is TerminalState.TERMINAL
                 for target in bundle.targets
+                if target.venue in SUPPORTED_VENUES
             )
         ):
             held_candidates.append(current)
@@ -687,7 +731,7 @@ def select_targets(
             venue: sum(
                 len(target.subscription_ids)
                 for target in bundle.targets
-                if target.venue == venue and target.target_id not in selected_target_ids[venue]
+                if venue in SUPPORTED_VENUES and target.venue == venue and target.target_id not in selected_target_ids[venue]
             )
             for venue in strategy.target_budgets
         }
@@ -742,6 +786,8 @@ def select_targets(
         else:
             selected_retained.append(item)
             for target in item.targets:
+                if target.venue in SIDE_VENUES:
+                    continue
                 if target.target_id in selected_target_ids[target.venue]:
                     continue
                 selected_target_ids[target.venue].add(target.target_id)
@@ -823,6 +869,58 @@ def select_targets(
                 )
             break
 
+    # Anchor decisions are final. Reserve retained subscriptions first, then
+    # attach complete venue groups without reopening any allocation decision.
+    def attach(bundle_id, venue, rows):
+        count = sum(len(row["subscription_ids"]) for row in rows)
+        reason = None
+        if count + budget_used.get(venue, 0) > strategy.target_budgets.get(venue, 0):
+            reason = "side_target_budget_exceeded"
+        elif any(row["target_id"] in selected_target_ids[venue] for row in rows):
+            reason = "side_identity_collision"
+        if reason:
+            allocation_rejections[f"{bundle_id}:{venue}"] = reason
+            return False
+        selected_target_ids[venue].update(row["target_id"] for row in rows)
+        budget_used[venue] += count
+        targets[venue].extend(rows)
+        return True
+
+    for prior in selected_retained:
+        for venue in SIDE_VENUES:
+            rows = [t.as_selection_target(prior.bundle_id, prior.score) for t in prior.targets if t.venue == venue]
+            if rows:
+                attach(prior.bundle_id, venue, rows)
+
+    groups, rejected = _side_matches(snapshots, bundles, strategy)
+    match_rejections += tuple(rejected)
+    updated = {}
+    for candidate in selected:
+        bundle = candidate.bundle
+        for venue in SIDE_VENUES:
+            matches = groups.get((bundle.bundle_id, venue), [])
+            if not matches:
+                continue
+            if len(matches) != 1:
+                allocation_rejections[f"{bundle.bundle_id}:{venue}"] = "side_ambiguous"
+                continue
+            event, markets = matches[0]
+            coverage = dict(candidate.moneyline_volume_usd_coverage)
+            coverage[venue] = {"known_markets": 0, "unknown_markets": sum(
+                m.market_type in _MONEYLINE_TYPES for m in markets)}
+            candidate = replace(candidate, moneyline_volume_usd_coverage=coverage,
+                                moneyline_volume_usd_by_venue={**candidate.moneyline_volume_usd_by_venue, venue: 0.0})
+            kept = tuple(m for m in markets if m.accepting_orders and _market_is_mature(m, now, strategy))
+            rows = [{"target_id": m.target_id, "bundle_id": bundle.bundle_id,
+                     "canonical_class": m.canonical_class, "subscription_ids": list(m.subscription_ids),
+                     "activation_at": isoformat(bundle.activation_at), "capture_start_at": isoformat(candidate.capture_start_at),
+                     "source_ref": m.source_ref, "continuity_score": candidate.score} for m in kept]
+            if rows and attach(bundle.bundle_id, venue, rows):
+                bundle = replace(bundle, events=bundle.events + (event,), markets=bundle.markets + markets)
+                candidate = replace(candidate, bundle=bundle, eligible_markets=candidate.eligible_markets + kept)
+            updated[bundle.bundle_id] = candidate
+    candidates = tuple(updated.get(c.bundle.bundle_id, c) for c in candidates)
+    selected = [updated.get(c.bundle.bundle_id, c) for c in selected]
     return SelectionResult(
         generated_at=now,
         strategy_version=strategy.version,

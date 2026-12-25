@@ -40,6 +40,8 @@ from splices.common.writer import DEFAULT_QUEUE_CAPACITY
 #: asset nobody is streaming anchors nothing — so both read `targets_polymarket`.
 FEEDS = {
     "polymarket": {"lane": "polymarket", "targets": "polymarket"},
+    "hyperliquid": {"lane": "hyperliquid", "targets": "hyperliquid"},
+    "predictfun": {"lane": "predictfun", "targets": "predictfun"},
     "limitless": {"lane": "limitless", "targets": "limitless"},
     "kalshi": {"lane": "kalshi", "targets": "kalshi"},
     "polymarket-sports": {"lane": "polymarket_sports", "targets": None},
@@ -69,6 +71,14 @@ def build_splice(feed: str, spool: Spool, targets: Path | None, *,
         from splices.polymarket.splice import PolymarketSplice
 
         return PolymarketSplice(spool, targets, **kwargs)
+    if feed == "hyperliquid":
+        from splices.hyperliquid.splice import HyperliquidSplice
+
+        return HyperliquidSplice(spool, targets, **kwargs)
+    if feed == "predictfun":
+        from splices.predictfun.splice import PredictfunSplice
+
+        return PredictfunSplice(spool, targets, **kwargs)
     if feed == "limitless":
         from splices.limitless.splice import LimitlessSplice
 

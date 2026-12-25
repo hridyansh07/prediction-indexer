@@ -65,6 +65,8 @@ class LaneRankParityTests(unittest.TestCase):
                 "limitless": 20,
                 "txline_scores": 30,
                 "txline_odds": 31,
+                "hyperliquid": 40,
+                "predictfun": 50,
             },
         )
 

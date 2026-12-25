@@ -97,6 +97,11 @@ boot-scoped and is not a merge key; no capture epoch exists.
 | 20 | `limitless` |
 | 30 | `txline_scores` |
 | 31 | `txline_odds` |
+| 40 | `hyperliquid` |
+| 50 | `predictfun` |
+
+Only the separate side project expects the last two lanes. They use the
+same seal, window, audit and archive formats as the main project.
 
 A lane absent from the table ranks 1000 (above all known lanes). `replay/lanes.py`
 mirrors this table and a replay test fails if they drift. `--print-lane-ranks`

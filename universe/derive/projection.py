@@ -11,7 +11,7 @@ import math
 from typing import Any, Mapping
 
 from archive.storage.base import normalize_key
-from targeter.v2.models import SUPPORTED_VENUES, isoformat, parse_timestamp
+from targeter.v2.models import ALL_VENUES, SIDE_VENUES, SUPPORTED_VENUES, isoformat, parse_timestamp
 
 PROJECTION_VERSION = 1
 
@@ -104,7 +104,7 @@ def project_selected_bundles(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         )
 
     targets = selection.get("targets")
-    if not isinstance(targets, Mapping) or set(targets) != set(SUPPORTED_VENUES):
+    if not isinstance(targets, Mapping) or set(targets) not in (set(SUPPORTED_VENUES), set(ALL_VENUES)):
         raise ProjectionError("selection.targets must name every supported venue")
     targets_by_bundle: dict[str, list[dict[str, Any]]] = {
         bundle_id: [] for bundle_id in selected
@@ -180,6 +180,7 @@ def project_selected_bundles(report: Mapping[str, Any]) -> list[dict[str, Any]]:
                     evidence=continuity_by_bundle[bundle_id],
                     disposition=dispositions.get(bundle_id),
                     targets=retained_targets,
+                    drops=selection.get("allocation_rejections", {}),
                 )
             )
             continue
@@ -410,7 +411,8 @@ def _continuity_targets(
                     f"continuity bundle {bundle_id} target {target_id} "
                     "has an invalid terminal probe"
                 )
-            probe_states.append(str(probe["state"]))
+            if target.get("venue") in SUPPORTED_VENUES:
+                probe_states.append(str(probe["state"]))
         targets.append(
             {
                 "venue": _text(target, "venue", "continuity target"),
@@ -450,6 +452,7 @@ def _retained_row(
     evidence: Mapping[str, Any],
     disposition: str | None,
     targets: list[dict[str, Any]],
+    drops: Mapping[str, str],
 ) -> dict[str, Any]:
     if disposition != "retained":
         raise SelectedBundleIndexError(
@@ -460,6 +463,8 @@ def _retained_row(
     activation, normalized, _probe_states = _continuity_targets(
         evidence, bundle_id, require_terminal_probes=False
     )
+    normalized = [t for t in normalized if t["venue"] not in SIDE_VENUES or
+                  drops.get(bundle_id + ":" + t["venue"]) != "side_target_budget_exceeded"]
     if targets != normalized:
         raise SelectedBundleIndexError(
             f"retained bundle {bundle_id} targets disagree with continuity evidence"

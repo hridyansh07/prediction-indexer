@@ -15,7 +15,7 @@ from archive.storage.base import (
     VerificationFailure,
 )
 from encoder import DEFAULT_BUFFER_BYTES
-from targeter.v2.models import SUPPORTED_VENUES
+from targeter.v2.models import ALL_VENUES
 from targeter.v2.run_archive import (
     ArchivedRunObject,
     RunArchiveReceipt,
@@ -175,8 +175,8 @@ class ArchivedTargetRecordByteStreamer:
         keys: set[str] = set()
         for receipt in self.selection.receipts:
             expected_names = {
-                f"target_records_{venue}.ndjson" for venue in SUPPORTED_VENUES
-            } | {f"target_records_{venue}.ndjson.zst" for venue in SUPPORTED_VENUES}
+                f"target_records_{venue}.ndjson" for venue in ALL_VENUES
+            } | {f"target_records_{venue}.ndjson.zst" for venue in ALL_VENUES}
             for archived in receipt.objects:
                 if archived.file not in expected_names:
                     continue

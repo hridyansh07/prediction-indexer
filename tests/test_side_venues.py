@@ -1,0 +1,219 @@
+import asyncio
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from websockets.asyncio.server import serve
+
+from analysis.durable_http import DurableJsonClient
+from archive.storage import INDEPENDENT, LocalObjectStore
+from splices.common.clock import CaptureClock
+from splices.common.spool import Spool
+from splices.run import build_splice
+from targeter.targets import load_targets
+from targeter.v2.adapters.side import HyperliquidAdapter, PredictfunAdapter
+from targeter.v2.models import ALL_VENUES, CatalogSnapshot
+from targeter.v2.publication import audit_current_publication, publish_run
+from targeter.v2.registry import load_strategy
+from targeter.v2.run import run_shadow
+from targeter.v2.run_archive import archive_run, read_run_report
+from targeter.v2.selection import select_targets
+from tests.test_targeter_v2 import NOW, ROOT, START, snapshot
+from tests.test_targeter_v2_delivery import _Adapter, _TerminalAdapter
+from universe.derive.projection import project_bundle_retirements, project_selected_bundles
+
+DUMMY = "dummy-credential-not-for-output"
+
+
+class SideSelection(unittest.TestCase):
+    def setUp(self):
+        self.strategy = load_strategy(ROOT / "configs/targeter_v2_side_venues.json")
+        self.anchors = [snapshot("kalshi", "k", "km"), snapshot("polymarket", "p", "pm"),
+                        CatalogSnapshot("limitless", (), ())]
+        self.sides = []
+        for venue in ("hyperliquid", "predictfun"):
+            catalog = snapshot(venue, "s", "sm", volume_total_usd=None)
+            self.sides.append(replace(catalog,
+                events=(replace(catalog.events[0], activation_at=START + timedelta(minutes=9)),),
+                markets=(replace(catalog.markets[0], subscription_ids=("a", "b")),)))
+
+    def test_fixed_activation_identity_score_and_anchor_targets(self):
+        strategy = replace(self.strategy, maximum_markets=2)
+        base = select_targets(self.anchors, strategy=strategy, now=NOW)
+        result = select_targets(self.anchors + self.sides, strategy=strategy, now=NOW)
+        for venue in ("kalshi", "polymarket"):
+            self.assertEqual(base.targets[venue], result.targets[venue])
+        self.assertEqual(result.selected[0].bundle.bundle_id, base.selected[0].bundle.bundle_id)
+        self.assertEqual(result.selected[0].bundle.activation_at, START)
+        self.assertEqual(result.selected[0].score_components, base.selected[0].score_components)
+        self.assertEqual(result.selected[0].bundle.venues, ("kalshi", "polymarket"))
+        self.assertEqual(result.selected[0].moneyline_volume_usd_coverage["predictfun"]["unknown_markets"], 1)
+        self.assertFalse(select_targets(self.anchors[:1] + self.sides, strategy=strategy, now=NOW).selected)
+
+    def test_side_budget_is_atomic_and_local(self):
+        strategy = replace(self.strategy, target_budgets={**self.strategy.target_budgets, "hyperliquid": 1})
+        result = select_targets(self.anchors + self.sides, strategy=strategy, now=NOW)
+        self.assertFalse(result.targets["hyperliquid"])
+        self.assertEqual(result.budget_used["predictfun"], 2)
+        self.assertEqual(result.targets["kalshi"], select_targets(self.anchors, strategy=strategy, now=NOW).targets["kalshi"])
+        self.assertIn("side_target_budget_exceeded", result.allocation_rejections.values())
+
+    def test_side_probes_do_not_prevent_retirement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = LocalObjectStore(root / "store", store_id="fixture", durability=INDEPENDENT)
+            args = dict(strategy=self.strategy, output_root=root / "runs", live_root=root / "live")
+            for step, catalogs in enumerate((self.anchors + self.sides, self.anchors + self.sides[1:],
+                                             [CatalogSnapshot(v, (), ()) for v in ALL_VENUES])):
+                now = NOW + timedelta(minutes=step * 10)
+                adapter = _TerminalAdapter if step == 2 else _Adapter
+                run = run_shadow(**args, now=now, cache_root=root / "cache", client=object(),
+                                 adapters=[adapter(c) for c in catalogs] +
+                                 ([_Adapter(CatalogSnapshot("hyperliquid", (), ()))] if step == 1 else []))
+                receipt = archive_run(run.directory, store, now=now)
+                publish_run(run.directory, receipt, store, live_root=args["live_root"], strategy=self.strategy, now=now)
+                audit_current_publication(**args, store=store)
+                report = read_run_report(run.directory)
+                self.assertEqual(len(project_selected_bundles(report)), int(step != 2))
+                if step == 1:
+                    self.assertEqual(list(run.selection.continuity_dispositions.values()), ["held_current_candidate"])
+                if step == 2:
+                    self.assertEqual(len(project_bundle_retirements(report)), 1)
+                pointer = root / "live/targeter-v2/current.json"
+                self.assertEqual(load_targets(pointer, venue="predictfun").asset_ids(), () if step == 2 else ("a", "b"))
+
+    def test_outcome_post_and_deployer(self):
+        outcome = {"name": "template:sportsContestWinner", "venue": "out", "outcome": 27,
+                   "description": "participantA:East|participantB:West|competition:NFL|scheduledStart:20260803-1250",
+                   "sideSpecs": [{"name": "template:{shortNameA}"}, {"name": "template:{shortNameB}"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            def transport(request, timeout):
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(json.loads(request.data), {"type": "outcomeMeta"})
+                return 200, {}, json.dumps({"outcomes": [outcome, dict(outcome, venue="port", outcome=28)], "questions": []}).encode()
+            client = DurableJsonClient(Path(directory), transport=transport)
+            catalog = HyperliquidAdapter(self.strategy).discover(client, now=NOW)
+            self.assertEqual([m.subscription_ids for m in catalog.markets], [("#270", "#271")])
+            self.assertEqual(catalog.events[0].activation_at, START)
+
+    def test_soccer_excludes_fallback_and_captures_both_sides(self):
+        client = Mock()
+        question = {"name": "template:sportsContestResult", "question": 9,
+                    "namedOutcomes": [1, 2, 3], "fallbackOutcome": 4,
+                    "description": "participantA:East|participantB:West|competition:English Premier League|scheduledStart:20260803-1250"}
+        client.get_json.return_value = {"questions": [question], "outcomes": [
+            {"name": "template:sportsContestDraw2" if n == 2 else "template:sportsContestParticipant2",
+             "venue": "out", "outcome": n, "description": f"participant:{name}",
+             "sideSpecs": [{"name": "Yes"}, {"name": "No"}]}
+            for n, name in enumerate(("East", "Draw", "West", "Other"), 1)]}
+        catalog = HyperliquidAdapter(self.strategy).discover(client, now=NOW)
+        self.assertEqual([m.subscription_ids for m in catalog.markets],
+                         [("#10", "#11"), ("#20", "#21"), ("#30", "#31")])
+
+    @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
+    def test_predictfun_priced_side_and_missing_teams(self):
+        client = Mock()
+        market = {"id": 42, "marketType": "SPORTS_MONEYLINE", "tradingStatus": "OPEN",
+                  "polymarketConditionIds": ["ref"], "outcomes": [
+                      {"indexSet": 2, "name": "E"}, {"indexSet": 1, "name": "W"}]}
+        client.get_json.return_value = {"data": [{"id": 1, "teams": None},
+            {"id": 2, "startsAt": START.isoformat(), "markets": [market], "teams": [
+                {"name": name, "league": "nfl", "abbreviation": name[0]} for name in ("East", "West")]}]}
+        catalog = PredictfunAdapter(self.strategy).discover(client, now=NOW)
+        self.assertEqual(catalog.diagnostics, ("teams_unresolved:1",))
+        self.assertEqual(catalog.markets[0].subscription_ids, ("42",))
+        self.assertEqual(catalog.markets[0].raw, market)
+        self.assertEqual(catalog.markets[0].parameters["side"], "away")
+
+    @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
+    def test_authenticated_pagination_and_failure_are_secret_free(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def transport(request, timeout):
+                self.assertEqual(request.get_header("X-api-key"), DUMMY)
+                self.assertNotIn(DUMMY, request.full_url)
+                if "after=next" in request.full_url:
+                    raise RuntimeError(DUMMY)
+                return 200, {"echo": DUMMY}, b'{"data":[],"cursor":"next"}'
+            client = DurableJsonClient(root / "cache", transport=transport)
+            adapter = PredictfunAdapter(self.strategy)
+            run = run_shadow(strategy=self.strategy, now=NOW, output_root=root / "runs", cache_root=root / "cache",
+                             adapters=[_Adapter(c) for c in self.anchors + self.sides[:1]] + [adapter],
+                             client=client, artifact_format="ndjson")
+            self.assertFalse(read_run_report(run.directory)["input_complete"])
+            self.assertNotIn(DUMMY, repr((client, adapter, run)))
+            for path in root.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(DUMMY.encode(), path.read_bytes())
+
+
+class SideCapture(unittest.IsolatedAsyncioTestCase):
+    @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
+    async def test_handshake_error_does_not_disclose_key(self):
+        from splices.predictfun.splice import PredictfunSplice
+        with patch("splices.predictfun.splice.connect", side_effect=ValueError(DUMMY)), \
+                self.assertNoLogs("predictfun", level="DEBUG"), self.assertRaises(ConnectionError) as caught:
+            async with PredictfunSplice.open_connection(PredictfunSplice):
+                self.fail("unexpected connection")
+        self.assertNotIn(DUMMY, repr(caught.exception))
+
+    async def test_hyperliquid(self):
+        await self.capture("hyperliquid", "#270", [
+            '{"channel":"l2Book","data":{"coin":"#270","time":1000,"levels":[[{"px":"0.4","sz":"2","n":1}],[]]}}',
+            '{"channel":"pong"}'])
+
+    @patch.dict(os.environ, PREDICT_FUN_KEY=DUMMY)
+    async def test_predictfun(self):
+        await self.capture("predictfun", "42", [
+            '{"type":"M","topic":"predictOrderbook/42","data":{"marketId":42,"asks":[],"bids":[[0.41,2408.9999999999995]]}}',
+            '{"type":"M", "topic":"heartbeat","data":123}'])
+
+    async def capture(self, venue, asset, frames):
+        received = []
+        async def server(socket):
+            if venue == "predictfun":
+                self.assertEqual(socket.request.headers["x-api-key"], DUMMY)
+                self.assertNotIn(DUMMY, socket.request.path)
+            for _ in range(4 if venue == "hyperliquid" else 2):
+                received.append(json.loads(await socket.recv()))
+            for frame in frames:
+                await socket.send(frame)
+            received.append(json.loads(await socket.recv()))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            targets = root / "targets.json"
+            targets.write_text(json.dumps({"targets": [{"asset_id": asset}]}))
+            def clock():
+                return 1_800_000_000_000
+            spool = Spool(root / "spool", venue, clock=clock)
+            splice = build_splice(venue, spool, targets, clock=CaptureClock(venue, wall_ns=clock),
+                                  heartbeat_seconds=0.01, loop_wake_seconds=0.01)
+            async with serve(server, "localhost", 0) as listener:
+                host, port, *_ = listener.sockets[0].getsockname()
+                splice.url = f"ws://[{host}]:{port}" if ":" in host else f"ws://{host}:{port}"
+                await asyncio.wait_for(splice.run(max_connections=1), 5)
+            if venue == "hyperliquid":
+                self.assertEqual(received[-1], {"method": "ping"})
+                self.assertEqual(received[1]["subscription"], {"type": "l2", "c": asset})
+            else:
+                self.assertEqual(received[-1], {"method": "heartbeat", "data": 123})
+                self.assertEqual([r["params"] for r in received[:-1]], [["predictOrderbook/42"], ["predictTradingStatus/42"]])
+            tape = next(root.rglob("*.ndjson")).read_text()
+            self.assertNotIn(DUMMY, tape + repr(splice))
+            rows = [json.loads(line) for line in tape.splitlines()]
+            self.assertEqual([r["raw_payload"] for r in rows if r["kind"] == "venue_frame"], frames)
+            self.assertTrue(list(root.rglob("*.seal.json")))
+            for binary, args in [("indexer-finalize", [root / "spool", root / "canonical", "--expect-lane", venue]),
+                                 ("indexer-canonical-audit", [root / "canonical"])]:
+                output = subprocess.check_output(["cargo", "run", "--quiet", "--manifest-path", ROOT / "ingester/Cargo.toml",
+                                                  "--bin", binary, "--", *args])
+                if binary == "indexer-finalize":
+                    self.assertTrue(json.loads(output)["finalized"][0]["certified"])
+            self.assertEqual(json.loads(output)["evidence_records_verified"], len(rows))

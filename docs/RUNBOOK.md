@@ -1,5 +1,17 @@
 # Operator runbook
 
+## Side project preflight
+
+Run `docker compose -p prediction-indexer-side -f compose.yaml -f compose.side-venues.yaml config --services`.
+Expect only `targeter`, `splice-hyperliquid`, `splice-predictfun` and `finalizer`.
+Use `config --quiet` for validation; expanded configuration can expose credentials.
+Check the separate data and archive mounts before `up -d`. Verify the side
+targeter timer, input completeness and both target lists under the side pointer.
+If empty, inspect team diagnostics, `side_no_anchor`, `side_ambiguous` and
+`side_target_budget_exceeded` before debugging sockets. Check both lane seals
+and run `indexer-canonical-audit` on the side canonical root only. Never add
+these lanes to the main finalizer's expectations.
+
 Commands for the deployed host, and how to read what they produce without
 needing to ask anyone what a field means.
 

@@ -1,0 +1,73 @@
+name: prediction-indexer-side
+
+x-side-data: &side-data
+  type: bind
+  source: ${SIDE_CAPTURE_DATA_ROOT:-./data/side-venues}
+  target: /var/lib/prediction-indexer
+
+services:
+  splice-polymarket: !reset null
+  splice-polymarket-snapshots: !reset null
+  splice-kalshi: !reset null
+  splice-polymarket-sports: !reset null
+  splice-polymarket-rtds: !reset null
+  ingester: !reset null
+  splice-txline: !reset null
+  finalizer-txline: !reset null
+  ingester-integrity: !reset null
+  ingest-store-reaper: !reset null
+  finalizer-once: !reset null
+  archiver: !reset null
+  archiver-once: !reset null
+  reaper: !reset null
+  reaper-once: !reset null
+  canonical-reaper: !reset null
+  canonical-reaper-once: !reset null
+  canonical-integrity: !reset null
+  targeter:
+    environment:
+      - PREDICT_FUN_KEY
+      - ARCHIVE_GCS_BUCKET=${SIDE_ARCHIVE_GCS_BUCKET:-}
+      - ARCHIVE_STORE_ID=${SIDE_ARCHIVE_STORE_ID:-side-archive}
+    volumes:
+      - *side-data
+      - ${SIDE_ARCHIVE_ROOT:-./data/side-archive}:/var/lib/prediction-archive
+    command:
+      - python
+      - -u
+      - targeter/run_v2.py
+      - --mode
+      - publish
+      - --strategy
+      - /app/configs/targeter_v2_side_venues.json
+      - --cache-root
+      - /var/lib/prediction-indexer/targeter-v2-cache
+      - --no-response-cache
+      - --output-root
+      - /var/lib/prediction-indexer/targeter-v2-runs
+      - --live-root
+      - /var/lib/prediction-indexer/live
+  splice-hyperliquid:
+    profiles: !reset []
+    volumes: [*side-data]
+  splice-predictfun:
+    profiles: !reset []
+    volumes: [*side-data]
+  finalizer:
+    profiles: !reset []
+    volumes: [*side-data]
+    command:
+      - /var/lib/prediction-indexer/spool
+      - /var/lib/prediction-indexer/canonical
+      - --expect-lane
+      - hyperliquid
+      - --expect-lane
+      - predictfun
+      - --window-seconds
+      - "${SEGMENT_SECONDS:-1800}"
+      - --finalization-deadline-seconds
+      - "${FINALIZATION_DEADLINE_SECONDS:-300}"
+      - --interval-seconds
+      - "${FINALIZER_INTERVAL_SECONDS:-60}"
+      - --report
+      - /var/lib/prediction-indexer/ops/last_finalizer_sweep.json

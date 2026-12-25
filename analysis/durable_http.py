@@ -25,6 +25,7 @@ from encoder import CodecError, LogicalIdentity, StoredIdentity
 DEFAULT_MIN_INTERVAL_SECONDS = {
     "external-api.kalshi.com": 0.25,
     "gamma-api.polymarket.com": 0.25,
+    "api.predict.fun": 0.25,
     "clob.polymarket.com": 0.25,
 }
 
@@ -170,18 +171,22 @@ class DurableJsonClient:
         *,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
+        post_json: Mapping[str, Any] | None = None,
     ) -> JsonResponse:
         url = self.build_url(base_url, path, params)
         parsed = urllib.parse.urlparse(url)
         host = parsed.hostname or "unknown-host"
-        request_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        payload = json.dumps(post_json, sort_keys=True).encode() if post_json is not None else None
+        identity = url.encode() if payload is None else b"POST " + url.encode() + b"\0" + payload
+        request_hash = hashlib.sha256(identity).hexdigest()
+        authenticated = host == "api.predict.fun"
         host_directory = re.sub(r"[^a-zA-Z0-9._-]", "_", host)
         response_suffix = ".json.zst" if self.compress_responses else ".json"
         response_path = self.cache_root / host_directory / f"{request_hash}{response_suffix}"
         metadata_path = response_path.with_suffix(".meta.json")
         cache_miss = object()
 
-        if self.persist_responses and not self.force_refresh:
+        if self.persist_responses and not authenticated and not self.force_refresh:
             with _cache_entry_lock(response_path):
                 if response_path.exists():
                     try:
@@ -225,7 +230,9 @@ class DurableJsonClient:
             "User-Agent": self.user_agent,
             **(headers or {}),
         }
-        request = urllib.request.Request(url, headers=request_headers)
+        if payload is not None:
+            request_headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=payload, headers=request_headers)
 
         with self._request_slot(host):
             status, response_headers, body = self.transport(
@@ -243,7 +250,7 @@ class DurableJsonClient:
             raise HttpRequestError(f"Invalid JSON returned by {url}") from error
 
         fetched_at = _utc_now()
-        if self.persist_responses:
+        if self.persist_responses and not authenticated:
             with _cache_entry_lock(response_path):
                 cache_identity = None
                 if self.compress_responses:

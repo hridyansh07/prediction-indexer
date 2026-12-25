@@ -552,7 +552,7 @@ fn the_rank_table_is_not_the_expected_lane_set() {
     // profiles, so the default deployment runs three of these. Reading this
     // table as the expectation would mark every default window incomplete with
     // a phantom `lane_missing` entry for every other lane.
-    assert_eq!(indexer_finalize::supported_lanes().len(), 8);
+    assert_eq!(indexer_finalize::supported_lanes().len(), 10);
     // And ranking must still cover a lane nobody is waiting for, because a lane
     // can be present without being expected.
     assert!(indexer_finalize::lane_rank("kalshi") < indexer_finalize::UNRANKED_LANE_RANK);

@@ -63,6 +63,7 @@ class TargetSet:
     source_path: str
     metadata_digest: str
     metadata_path: str | None
+    generation_venues: tuple[str, ...] = ()
 
     def asset_ids(self) -> tuple[str, ...]:
         return tuple(target.asset_id for target in self.targets)
@@ -289,7 +290,7 @@ def _load_generation_targets(
     count = entry.get("target_count")
     if isinstance(count, bool) or not isinstance(count, int) or count != len(loaded):
         raise TargetsError(f"{venue} target count disagrees with generation manifest")
-    return replace(loaded, source_path=str(pointer_path))
+    return replace(loaded, source_path=str(pointer_path), generation_venues=tuple(venues))
 
 
 def _resolve_relative(base: Path, value: Any, *, description: str) -> Path:

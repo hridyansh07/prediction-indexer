@@ -53,6 +53,8 @@ pub const LANE_RANKS: &[(&str, u32)] = &[
     ("limitless", 20),
     ("txline_scores", 30),
     ("txline_odds", 31),
+    ("hyperliquid", 40),
+    ("predictfun", 50),
 ];
 
 /// Where a lane absent from the table sorts.
@@ -138,6 +140,8 @@ mod tests {
                 "limitless",
                 "txline_scores",
                 "txline_odds",
+                "hyperliquid",
+                "predictfun",
             ],
             "§1's table, in rank order"
         );

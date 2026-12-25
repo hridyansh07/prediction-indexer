@@ -26,7 +26,6 @@ from targeter.targets import (
     write_targets,
 )
 from targeter.coverage import CoverageLedger, created_at_of
-from targeter.v2.models import SUPPORTED_VENUES
 from targeter.v2.publication_validation import (
     PublicationError,
     catalog_reader,
@@ -134,7 +133,7 @@ def record_coverage(
     # the wall clock and report a discovery lag measured against the wrong run.
     seen_at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     fresh: dict[str, int] = {}
-    for venue in SUPPORTED_VENUES:
+    for venue in targets:
         venue_targets = targets.get(venue) or []
         catalog = catalog_markets.get(venue) or {}
         created: dict[str, str] = {}
@@ -189,7 +188,7 @@ def publish_run(
         confirm_durable(manifest_path)
     else:
         venue_records: dict[str, dict[str, Any]] = {}
-        for venue in SUPPORTED_VENUES:
+        for venue in targets:
             target_path = generation_directory / f"targets_{venue}.json"
             write_targets(
                 target_path,
@@ -248,7 +247,7 @@ def publish_run(
     write_json_durable(pointer_path, pointer)
     counts = {
         venue: int(manifest["venues"][venue]["target_count"])
-        for venue in SUPPORTED_VENUES
+        for venue in targets
     }
     # After the pointer commits: the ledger claims the tape watches these
     # assets, and that only becomes true once a splice can resolve them.
@@ -291,9 +290,9 @@ def _verify_generation_manifest(
     }:
         raise PublicationError("publication manifest archive identity is invalid")
     venues = manifest.get("venues")
-    if not isinstance(venues, dict) or set(venues) != set(SUPPORTED_VENUES):
+    if not isinstance(venues, dict) or set(venues) != set(expected):
         raise PublicationError("publication manifest must name every supported venue")
-    for venue in SUPPORTED_VENUES:
+    for venue in expected:
         entry = venues[venue]
         if not isinstance(entry, dict):
             raise PublicationError(f"publication manifest venue {venue} is invalid")
@@ -338,7 +337,7 @@ def audit_current_publication(
         _catalog_markets(run_directory, receipt, report),
     )
     counts: dict[str, int] = {}
-    for venue in SUPPORTED_VENUES:
+    for venue in expected:
         try:
             loaded = load_targets(pointer_path, venue=venue)
         except TargetsError as error:

@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping
 
 from archive.storage.base import normalize_key
 from targeter.targets import Target, load_targets
-from targeter.v2.models import SUPPORTED_VENUES, isoformat, parse_timestamp
+from targeter.v2.models import ALL_VENUES, SUPPORTED_VENUES, isoformat, parse_timestamp
 
 
 def _required_sha256(value: Any, field: str) -> str:
@@ -74,7 +74,7 @@ class ContinuityTarget:
     probe: TerminalProbe = TerminalProbe(TerminalState.UNKNOWN, "not_probed")
 
     def __post_init__(self) -> None:
-        if self.venue not in SUPPORTED_VENUES:
+        if self.venue not in ALL_VENUES:
             raise ValueError(f"unsupported continuity venue: {self.venue}")
         if self.target_id != f"{self.venue}:{self.venue_market_id}":
             raise ValueError("continuity target_id does not match venue market id")
@@ -157,7 +157,7 @@ class ContinuityBundle:
 
     @property
     def all_terminal(self) -> bool:
-        return all(target.probe.state is TerminalState.TERMINAL for target in self.targets)
+        return all(target.probe.state is TerminalState.TERMINAL for target in self.targets if target.venue in SUPPORTED_VENUES)
 
     def with_probes(self, probes: Mapping[str, TerminalProbe]) -> "ContinuityBundle":
         return replace(
@@ -220,8 +220,12 @@ def load_continuity_bundles(pointer_path: Path) -> tuple[ContinuityBundle, ...]:
     """Reconstruct bundle ownership from one validated committed generation."""
     grouped_targets: dict[tuple[str, str], dict[str, Any]] = {}
     bundle_metadata: dict[str, tuple[str, datetime, float, ContinuityOrigin]] = {}
-    for venue in SUPPORTED_VENUES:
-        target_set = load_targets(pointer_path, venue=venue)
+    first = load_targets(pointer_path, venue=SUPPORTED_VENUES[0])
+    venues = first.generation_venues or SUPPORTED_VENUES
+    if set(venues) not in (set(SUPPORTED_VENUES), set(ALL_VENUES)):
+        raise ContinuityError("invalid generation venue set")
+    for venue in venues:
+        target_set = first if venue == first.venue else load_targets(pointer_path, venue=venue)
         for target in target_set.targets:
             target_id, resolution = _target_metadata(target, venue)
             bundle_id = _required_text(resolution, "bundle_id")

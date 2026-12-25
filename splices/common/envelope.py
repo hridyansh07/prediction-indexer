@@ -28,6 +28,8 @@ VENUE_KALSHI = "kalshi"
 VENUE_LIMITLESS = "limitless"
 #: TxODDS' scores and odds streams, written by the Rust recorder in `splices/txline`.
 VENUE_TXLINE = "txline"
+VENUE_HYPERLIQUID = "hyperliquid"
+VENUE_PREDICTFUN = "predictfun"
 VENUE_INTERNAL = "internal"
 
 STREAM_PUBLIC_BOOK = "public_book"
@@ -109,7 +111,8 @@ ENVELOPE_FIELDS = ENVELOPE_FIELDS_V2
 #: only is therefore a silent capture loss with a delayed alarm, which is the
 #: worst shape a bug can have here. The test makes it a red build instead.
 WIRE_VOCABULARY = {
-    "venue": (VENUE_POLYMARKET, VENUE_KALSHI, VENUE_LIMITLESS, VENUE_TXLINE, VENUE_INTERNAL),
+    "venue": (VENUE_POLYMARKET, VENUE_KALSHI, VENUE_LIMITLESS, VENUE_TXLINE,
+              VENUE_HYPERLIQUID, VENUE_PREDICTFUN, VENUE_INTERNAL),
     "stream": (STREAM_PUBLIC_BOOK, STREAM_PUBLIC_SNAPSHOT, STREAM_PUBLIC_TRADE,
                STREAM_PUBLIC_QUOTE, STREAM_REFERENCE_EVENT, STREAM_PROCESS),
     "kind": (KIND_VENUE_FRAME, KIND_CONTROL, KIND_FAULT),

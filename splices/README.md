@@ -1,5 +1,18 @@
 # Splices
 
+## Optional sports feeds
+
+`hyperliquid` uses one socket for both coins of each outcome. It subscribes
+to `l2Book`, `l2`, `bbo` and `trades` per coin and sends application pings.
+Reserve capacity for this process: the [per-IP limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits)
+are 10 connections, 30 opens/minute, 1,000 subscriptions and 2,000 sends/minute.
+Local checks cannot count other processes sharing the address.
+
+`predictfun` uses one compressed socket, authenticates with `PREDICT_FUN_KEY`
+in `x-api-key`, and subscribes to `predictOrderbook` and `predictTradingStatus`
+per market ID. It echoes heartbeat data after recording the delivery. Both
+feeds retain control frames, subscription replies and trade history verbatim.
+
 A splice owns everything in capture that needs a live network connection and
 nothing that needs judgement: authentication, subscription, reconnection,
 backoff, heartbeats, protocol quirks, the three counters, timestamps, and the

@@ -1,0 +1,20 @@
+{
+  "hyperliquid_deployer": "out",
+  "hyperliquid": {
+    "English Premier League": "soccer",
+    "NFL": "nfl",
+    "NCAA College Football": "ncaa_football",
+    "College Football Playoffs": "ncaa_football"
+  },
+  "predictfun": {
+    "nfl": "nfl",
+    "cfb": "ncaa_football",
+    "epl": "soccer",
+    "lal": "soccer",
+    "bun": "soccer",
+    "sea": "soccer",
+    "fl1": "soccer",
+    "ucl": "soccer"
+  },
+  "participant_aliases": {"Brighton & Hove Albion": ["Brighton"]}
+}

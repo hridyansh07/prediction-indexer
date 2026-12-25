@@ -1,5 +1,20 @@
 # Targeter v2 selection
 
+## Optional sports capture
+
+`configs/targeter_v2_side_venues.json` enables Hyperliquid and predict.fun by
+target budget. Only the anchor catalogues establish fixtures, score coverage,
+set activation, pass the volume gate and decide retirement. After allocation,
+each optional venue can attach one unambiguous fixture within the time tolerance.
+Football uses league and team variants. Soccer requires equal canonical pairs
+after aliases in `side_catalogue.json`. Side volume is unknown. Side targets
+consume only their own subscription budgets, including retained subscriptions.
+
+Hyperliquid uses the configured deployer and named outcomes only, both coins
+per outcome. predict.fun requires structured teams and a complete moneyline;
+it retains market evidence including condition IDs and subscribes by market ID
+for index set 1. Missing teams and unresolved matches appear in diagnostics.
+
 How one discovery pass turns public venue catalogues into a proposed
 subscription set. Everything here runs inside `targeter/v2/run.py` and ends at
 the selection report; archive, publication and retention are in

@@ -311,6 +311,9 @@ impl Normalize for CanonicalNormalizer {
                 reason_code: "internal_venue".to_owned(),
             }),
             // Recorded on its own tape; nothing here reads it yet.
+            Venue::Hyperliquid | Venue::Predictfun => Ok(Normalization::Ignored {
+                reason_code: format!("{}_not_normalized", envelope.venue.as_str()),
+            }),
             Venue::Txline => Ok(Normalization::Ignored {
                 reason_code: "txline_not_normalized".to_owned(),
             }),

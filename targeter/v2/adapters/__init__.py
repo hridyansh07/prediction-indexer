@@ -7,6 +7,7 @@ from typing import Any
 from targeter.v2.registry import MarketClassRegistry, Strategy
 
 from .clients import durable_client
+from .side import HyperliquidAdapter, PredictfunAdapter
 from .kalshi import KalshiSportsAdapter
 from .limitless import LimitlessSportsAdapter
 from .uncaptured import UncapturedVenueAdapter
@@ -35,6 +36,12 @@ def live_adapters(
         LimitlessSportsAdapter(registry, max_pages=max_limitless_pages)
         if strategy.target_budgets["limitless"]
         else UncapturedVenueAdapter("limitless"),
+        *(
+            adapter(strategy) if strategy.target_budgets[adapter.venue]
+            else UncapturedVenueAdapter(adapter.venue)
+            for adapter in (HyperliquidAdapter, PredictfunAdapter)
+            if adapter.venue in strategy.target_budgets
+        ),
     )
 
 

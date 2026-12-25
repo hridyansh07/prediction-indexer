@@ -323,6 +323,52 @@ services:
     volumes:
       - *data-volume
 
+  splice-hyperliquid:
+    <<: *capture-service
+    profiles: [hyperliquid]
+    depends_on: [targeter]
+    command:
+      - python
+      - -u
+      - docker/wait_for_target.py
+      - /var/lib/prediction-indexer/live/targeter-v2/current.json
+      - --
+      - python
+      - -u
+      - splices/run.py
+      - hyperliquid
+      - --targets
+      - /var/lib/prediction-indexer/live/targeter-v2/current.json
+      - --spool-root
+      - /var/lib/prediction-indexer/spool
+      - --segment-seconds
+      - "${SEGMENT_SECONDS:-1800}"
+    volumes: [*data-volume]
+
+  splice-predictfun:
+    <<: *capture-service
+    profiles: [predictfun]
+    depends_on: [targeter]
+    environment:
+      - PREDICT_FUN_KEY
+    command:
+      - python
+      - -u
+      - docker/wait_for_target.py
+      - /var/lib/prediction-indexer/live/targeter-v2/current.json
+      - --
+      - python
+      - -u
+      - splices/run.py
+      - predictfun
+      - --targets
+      - /var/lib/prediction-indexer/live/targeter-v2/current.json
+      - --spool-root
+      - /var/lib/prediction-indexer/spool
+      - --segment-seconds
+      - "${SEGMENT_SECONDS:-1800}"
+    volumes: [*data-volume]
+
   ingester:
     <<: *ingester-service
     command:

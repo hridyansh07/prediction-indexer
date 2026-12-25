@@ -44,6 +44,8 @@ LANE_RANK = {
     "limitless": 20,
     "txline_scores": 30,
     "txline_odds": 31,
+    "hyperliquid": 40,
+    "predictfun": 50,
 }
 
 #: Where an unranked lane sorts. Above every known lane, so a lane added to the

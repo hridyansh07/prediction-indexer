@@ -1,5 +1,12 @@
 # Targeter v2 delivery
 
+The default run and generation contain exactly Kalshi, Limitless and Polymarket.
+With either side budget the same layout also contains `hyperliquid` and
+`predictfun`, with empty files for disabled venues. Readers accept only those
+two complete sets. Use separate live roots. A bundle retires when every Kalshi,
+Polymarket and Limitless leg is terminal or the terminal clamp expires, regardless
+of side probe states. predict.fun requests bypass response caches.
+
 Run artifacts, target records, immutable archive, atomic publication, splice
 handoff, continuity, scheduling and local-run retention. Discovery and
 selection are in [`SELECTION.md`](SELECTION.md).
