@@ -116,6 +116,10 @@ envelope_version delivery_index record_id visible_ns monotonic_ns venue stream
 connection_epoch local_counter source_cursor kind raw_payload
 ```
 
+Version 3 adds `hardware_ns` and `kernel_ns` after `monotonic_ns`: when the network
+card and the kernel received the message. A record is version 3 only when at least one
+of them is known. They measure our own delay and never order anything.
+
 `raw_payload` is the socket delivery verbatim, less any entries of a Polymarket
 batch that the lane already has. One delivery is at most one record; a vendor
 batch is never split. Lifecycle records (`connection_opened`,

@@ -110,9 +110,7 @@ class PolymarketSportsSplice(BaseSplice):
     def open_connection(self) -> Any:
         if self._connect_factory is not None:
             return self._connect_factory(self.url)
-        from websockets.asyncio.client import connect
-
-        return connect(
+        return self.connect_websocket(
             self.url,
             ping_interval=KEEPALIVE_SECONDS,
             ping_timeout=KEEPALIVE_SECONDS,
