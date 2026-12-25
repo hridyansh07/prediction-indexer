@@ -4,8 +4,6 @@ import json
 import time
 from collections import deque
 
-from websockets.asyncio.client import connect
-
 from splices.common.base import BaseSplice
 from splices.common.envelope import STREAM_PUBLIC_BOOK, VENUE_HYPERLIQUID, unsequenced_cursor
 
@@ -32,7 +30,7 @@ class HyperliquidSplice(BaseSplice):
 
     def open_connection(self):
         self._reserve(self._opens, 1, 30)
-        return connect(self.url, ping_interval=None)
+        return self.connect_websocket(self.url, ping_interval=None)
 
     async def send_subscription(self, transport, targets):
         coins = targets.asset_ids()

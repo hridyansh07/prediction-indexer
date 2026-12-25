@@ -25,6 +25,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
+from splices.common.arrival import Arrival
 from splices.common.base import BaseSplice, Transport
 from splices.common.envelope import KIND_CONTROL, KIND_FAULT, KIND_VENUE_FRAME, unsequenced_cursor
 from splices.common.merge import BookMerge, Change
@@ -314,7 +315,9 @@ class MergedSplice(BaseSplice):
             },
         )
 
-    async def _receive(self, socket: Socket, message: str | bytes) -> None:
+    async def _receive(
+        self, socket: Socket, message: str | bytes, arrival: Arrival | None = None
+    ) -> None:
         if isinstance(message, bytes):
             try:
                 text = message.decode("utf-8")
@@ -342,6 +345,7 @@ class MergedSplice(BaseSplice):
                     # That numbers one socket's messages, and these come from
                     # several with the repeats taken out.
                     cursor=unsequenced_cursor(self._local_counter + 1),
+                    arrival=arrival,
                 )
             if self.merge.ended:
                 await self._tell_ended()
@@ -443,7 +447,7 @@ class MergedSplice(BaseSplice):
                 )
             except asyncio.TimeoutError:
                 continue
-            await self._receive(socket, message)
+            await self._receive(socket, message, self._arrival(transport))
 
     def _subscribed(self, socket: Socket, assets: Any) -> None:
         due = time.monotonic() + FIRST_BOOK_SECONDS

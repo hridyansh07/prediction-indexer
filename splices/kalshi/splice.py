@@ -190,14 +190,12 @@ class KalshiSplice(MergedSplice):
     def open_connection(self) -> Any:
         if self._connect_factory is not None:
             return self._connect_factory(self.url)
-        from websockets.asyncio.client import connect
-
         headers = self.credentials().signature_headers("GET", WEBSOCKET_SIGNING_PATH)
         # The handshake itself is signed, and the signature covers a timestamp, so
         # the headers are built per connection attempt rather than once. A
         # long-backed-off reconnect reusing a stale timestamp is exactly the case
         # that would fail intermittently and look like a network problem.
-        return connect(
+        return self.connect_websocket(
             self.url,
             additional_headers=headers,
             ping_interval=10,

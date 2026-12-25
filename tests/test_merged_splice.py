@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from splices.common.arrival import Arrival
 from splices.common.base import BackoffPolicy
 from splices.common.spool import Spool, spool_files
 from splices.polymarket.splice import PolymarketSplice
@@ -118,6 +119,30 @@ class LaneTests(unittest.TestCase):
         found = self.events("books_ended", "connection_closing")
         names = [event["event"] for event in found]
         return [event["asset_ids"] for event in found[: names.index("connection_closing")]]
+
+    def test_the_copy_that_is_written_keeps_its_own_arrival(self) -> None:
+        """And only messages have one, so every other record stays as it was."""
+        async def script(_splice) -> None:
+            one, two = self.wires
+            for number, wire in enumerate(self.wires):
+                wire.arrival = Arrival(None, 100 + number)
+                wire.feed(book("a", 1))
+            await self.settle()
+            two.arrival = Arrival(7, 8)
+            two.feed(change("a", 2))
+            await self.settle()
+            one.arrival = None
+            one.feed(change("a", 2), change("a", 3))
+
+        self.run_lane(script)
+        rows = [row for row in self.rows() if row["kind"] == "venue_frame"]
+        self.assertEqual(self.frames(), [book("a", 1), change("a", 2), change("a", 3)])
+        self.assertEqual([row["envelope_version"] for row in rows], [3, 3, 2])
+        self.assertIn(rows[0]["kernel_ns"], (100, 101))
+        self.assertEqual((rows[1]["hardware_ns"], rows[1]["kernel_ns"]), (7, 8))
+        self.assertEqual(
+            {row["envelope_version"] for row in self.rows() if row["kind"] != "venue_frame"}, {2}
+        )
 
     def test_a_socket_lost_mid_stream_costs_nothing(self) -> None:
         """The point of the second one."""

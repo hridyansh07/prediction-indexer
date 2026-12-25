@@ -139,6 +139,9 @@ services:
       - "${CAPTURE_SOCKETS:-2}"
       - --snapshot-max-age-seconds
       - "${SNAPSHOT_MAX_AGE_SECONDS:-600}"
+      # When the card and the kernel received each message, as far as they can say.
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
     volumes:
       - *data-volume
 
@@ -217,6 +220,8 @@ services:
       # pauses the asking; it does not cost the connection.
       - --snapshot-max-age-seconds
       - "${SNAPSHOT_MAX_AGE_SECONDS:-600}"
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
     volumes:
       - *data-volume
       - type: bind
@@ -245,6 +250,8 @@ services:
       - "${SEGMENT_SECONDS:-1800}"
       - --writer-queue-capacity
       - "${WRITER_QUEUE_CAPACITY:-20000}"
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
     volumes:
       - *data-volume
 
@@ -267,6 +274,8 @@ services:
       - "${SEGMENT_SECONDS:-1800}"
       - --writer-queue-capacity
       - "${WRITER_QUEUE_CAPACITY:-20000}"
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
     volumes:
       - *data-volume
 
@@ -337,6 +346,8 @@ services:
       - -u
       - splices/run.py
       - hyperliquid
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
       - --targets
       - /var/lib/prediction-indexer/live/targeter-v2/current.json
       - --spool-root
@@ -361,6 +372,8 @@ services:
       - -u
       - splices/run.py
       - predictfun
+      - --packet-timestamps
+      - "${PACKET_TIMESTAMPS:-auto}"
       - --targets
       - /var/lib/prediction-indexer/live/targeter-v2/current.json
       - --spool-root

@@ -33,6 +33,7 @@ from splices.common.envelope import (
     STREAM_PROCESS,
     build_envelope,
 )
+from splices.common.arrival import Arrival, open_websocket
 from splices.common.clock import CaptureClock
 from splices.common.spool import Spool
 from targeter.targets import TargetSet, TargetsError, load_targets
@@ -168,6 +169,7 @@ class BaseSplice:
         loop_wake_seconds: float = 1.0,
         clock: CaptureClock | None = None,
         clock_regression_alert: Callable[[ClockRegressionAlert], None] | None = None,
+        packet_timestamps: bool = True,
     ) -> None:
         from splices.common.spool import resume_state
 
@@ -187,6 +189,8 @@ class BaseSplice:
         self.loop_wake_seconds = float(loop_wake_seconds)
         self.clock = clock or CaptureClock(spool.lane)
         self._clock_regression_alert = clock_regression_alert or _log_clock_regression
+        #: Whether to record when the machine received each message, where it can say.
+        self.packet_timestamps = packet_timestamps
 
         resumed = resume_state(spool.root, spool.lane)
         self._delivery_index = resumed.next_delivery_index
@@ -209,6 +213,9 @@ class BaseSplice:
     def open_connection(self) -> Any:
         """Returns an async context manager yielding a `Transport`."""
         raise NotImplementedError
+
+    def connect_websocket(self, url: str, **options: Any) -> Any:
+        return open_websocket(url, stamped=self.packet_timestamps, **options)
 
     async def send_subscription(self, transport: Transport, targets: TargetSet) -> None:
         raise NotImplementedError
@@ -254,7 +261,15 @@ class BaseSplice:
 
     # -- record emission ---------------------------------------------------
 
-    async def _emit(self, *, stream: str, kind: str, payload: str, cursor: dict[str, Any] | None) -> None:
+    async def _emit(
+        self,
+        *,
+        stream: str,
+        kind: str,
+        payload: str,
+        cursor: dict[str, Any] | None,
+        arrival: Arrival | None = None,
+    ) -> None:
         self._local_counter += 1
         clock = self.clock.sample()
         if self._last_visible_ns is not None and clock.visible_ns < self._last_visible_ns:
@@ -290,6 +305,8 @@ class BaseSplice:
             source_cursor=cursor,
             kind=kind,
             raw_payload=payload,
+            hardware_ns=arrival.hardware_ns if arrival else None,
+            kernel_ns=arrival.kernel_ns if arrival else None,
         )
         await self.spool.append(record)
         self._last_visible_ns = clock.visible_ns
@@ -297,7 +314,12 @@ class BaseSplice:
         self._last_epoch = self._epoch
         self._delivery_index += 1
 
-    async def _emit_frame(self, message: str | bytes) -> str:
+    @staticmethod
+    def _arrival(transport: Transport) -> Arrival | None:
+        """When the message `transport.recv()` just returned reached this machine."""
+        return getattr(transport, "arrival", None)
+
+    async def _emit_frame(self, message: str | bytes, arrival: Arrival | None = None) -> str:
         """One socket message, one record, bytes unaltered. Takes no predicate.
 
         A binary frame is decoded permissively rather than dropped: an undecodable
@@ -320,6 +342,7 @@ class BaseSplice:
             kind=KIND_VENUE_FRAME,
             payload=text,
             cursor=self.frame_cursor(self._local_counter + 1, text),
+            arrival=arrival,
         )
         self.frames += 1
         return text
@@ -510,7 +533,8 @@ class BaseSplice:
                         )
                     except asyncio.TimeoutError:
                         continue
-                    await self.after_frame(transport, await self._emit_frame(message))
+                    text = await self._emit_frame(message, self._arrival(transport))
+                    await self.after_frame(transport, text)
         except asyncio.CancelledError:
             await self._emit_control("connection_closing", {"reason": "cancelled"})
             self.spool.sync()
