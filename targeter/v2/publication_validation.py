@@ -314,7 +314,6 @@ def targets_from_report(
         venue: set() for venue in strategy.target_budgets
     }
     expected_trimmed: set[str] = set()
-    side_drops = set()
     protected_count = 0
     for _negative_score, bundle_id, bundle in protected:
         increments = {
@@ -333,16 +332,9 @@ def targets_from_report(
             expected_trimmed.add(bundle_id)
             continue
         protected_count += 1
-        if bundle_id in retained_bundle_ids:
-            for venue in SIDE_VENUES:
-                count = sum(len(t["subscription_ids"]) for t in bundle["targets"] if t["venue"] == venue)
-                if count + budget_used.get(venue, 0) > strategy.target_budgets.get(venue, 0):
-                    side_drops.add((bundle_id, venue))
         for target in bundle["targets"]:
             venue = target.get("venue")
             target_id = target.get("target_id")
-            if venue in SIDE_VENUES and (bundle_id not in retained_bundle_ids or (bundle_id, venue) in side_drops):
-                continue
             if venue in selected_protected_ids and target_id not in selected_protected_ids[venue]:
                 selected_protected_ids[venue].add(target_id)
                 budget_used[venue] += len(target["subscription_ids"])
@@ -370,7 +362,6 @@ def targets_from_report(
         if retained is not None:
             eligible_market_ids = [
                 target.get("target_id") for target in retained.get("targets", [])
-                if (bundle_id, target["venue"]) not in side_drops
             ]
         elif candidate is not None and candidate.get("eligible") is True:
             eligible_market_ids = candidate.get("eligible_market_ids")
@@ -385,7 +376,15 @@ def targets_from_report(
             or len(eligible_market_ids) != len(set(eligible_market_ids))
         ):
             raise PublicationError(f"selected bundle {bundle_id} has invalid eligible markets")
-        selected_candidate_markets[bundle_id] = frozenset(eligible_market_ids)
+        required = set(eligible_market_ids)
+        for venue in SIDE_VENUES:
+            prior = {t["target_id"] for t in continuity_by_bundle.get(bundle_id, {}).get("targets", [])
+                     if t["venue"] == venue}
+            if prior:
+                if any(t.startswith(venue + ":") and t not in prior for t in required):
+                    raise PublicationError(f"held {venue} target list changed for {bundle_id}")
+                required.update(prior)
+        selected_candidate_markets[bundle_id] = frozenset(required)
     report_object = selection_report_object(receipt)
     current_origin = _current_origin(report, receipt)
     by_venue: dict[str, list[Target]] = {venue: [] for venue in strategy.target_budgets}
